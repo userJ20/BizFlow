@@ -3,5 +3,8 @@ uvicorn[standard]
 sqlalchemy
 alembic
 pydantic-settings
-psycopg[binary]
 python-multipart
+pg8000
+authlib
+httpx
+itsdangerous
