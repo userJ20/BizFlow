@@ -131,7 +131,7 @@ export default function FinancialReportsPage() {
       amount: num(p.total), classification: "Purchase value; actual payment not captured",
     }));
     list(data.jewellery?.sales).forEach((s, i) => result.push({
-      id: `js-${text(s.id, String(i))}`, date: date(s.date), module: "Jewellery",
+      id: `js-${text(s.id, String(i))}`, date: date(s.saleDate), module: "Jewellery",
       description: `Jewellery sale — ${text(s.customer, "Customer")}`,
       amount: num(s.sellingPrice), classification: `Sales value; ${text(s.paymentStatus, "payment status unknown")}`,
     }));

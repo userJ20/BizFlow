@@ -6,6 +6,7 @@ from sqlalchemy import pool
 from app.db.base import Base
 from app.db.session import engine
 from app.models import Owner, Customer, Supplier
+from app.modules.finance import models as finance_models  # noqa: F401
 
 config = context.config
 

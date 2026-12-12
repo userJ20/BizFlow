@@ -159,7 +159,7 @@ export default function OtherProfitsPage() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved) as Investment[];
+        const parsed = ((v) => (Array.isArray(v) ? v : v?.investments ?? []))(JSON.parse(saved)) as Investment[];
         if (Array.isArray(parsed)) setInvestments(parsed);
       }
     } catch {
@@ -171,7 +171,7 @@ export default function OtherProfitsPage() {
 
   useEffect(() => {
     if (storageReady) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(investments));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ investments }));
     }
   }, [investments, storageReady]);
 

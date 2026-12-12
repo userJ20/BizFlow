@@ -26,6 +26,7 @@ const navigation = [
   {
     section: "FINANCIALS",
     items: [
+      ["Payments", "/payments"],
       ["Cash Book", "/cash-book"],
       ["Bank Book", "/bank-book"],
       ["Ledgers", "/ledgers"],

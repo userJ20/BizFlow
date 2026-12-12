@@ -171,9 +171,9 @@ export default function JewelleryPage() {
     event.preventDefault();
     const dUsed = numberValue(diamondUsed); const gUsed = numberValue(goldUsed); const lUsed = numberValue(labourUsed); const extras = numberValue(additionalCharges);
     if (!productName.trim() || !productionDate || extras < 0) { setMessage("Enter a product name, production date and valid additional charges."); return; }
-    if (diamondPurchaseId && (!selectedDiamond || dUsed <= 0 || dUsed > (selectedDiamond.carats ?? 0))) { setMessage("Check the selected diamond purchase and carats used."); return; }
-    if (goldPurchaseId && (!selectedGold || gUsed <= 0 || gUsed > (selectedGold.goldWeight ?? 0))) { setMessage("Check the selected gold purchase and weight used."); return; }
-    if (labourPurchaseId && (!selectedLabour || lUsed <= 0 || lUsed > (selectedLabour.weight ?? 0))) { setMessage("Check the selected labour record and weight used."); return; }
+    if (diamondPurchaseId && (!selectedDiamond || dUsed <= 0 || dUsed + products.reduce((t, p) => t + (p.diamondPurchaseId === selectedDiamond.id ? p.diamondCarats : 0), 0) > (selectedDiamond.carats ?? 0) + 1e-9)) { setMessage("Check the selected diamond purchase and carats used."); return; }
+    if (goldPurchaseId && (!selectedGold || gUsed <= 0 || gUsed + products.reduce((t, p) => t + (p.goldPurchaseId === selectedGold.id ? p.goldWeight : 0), 0) > (selectedGold.goldWeight ?? 0) + 1e-9)) { setMessage("Check the selected gold purchase and weight used."); return; }
+    if (labourPurchaseId && (!selectedLabour || lUsed <= 0 || lUsed + products.reduce((t, p) => t + (p.labourPurchaseId === selectedLabour.id ? p.labourWeight : 0), 0) > (selectedLabour.weight ?? 0) + 1e-9)) { setMessage("Check the selected labour record and weight used."); return; }
     if (!diamondPurchaseId && !goldPurchaseId && !labourPurchaseId) { setMessage("Link at least one diamond, gold or labour purchase to this product."); return; }
     const product: Product = {
       id: Date.now(), name: productName.trim(), description: productDescription.trim(), date: productionDate,
