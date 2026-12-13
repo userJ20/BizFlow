@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     container_name: bizflow-db
     restart: unless-stopped
 
@@ -11,7 +11,7 @@ services:
       - "127.0.0.1:5433:5432"
 
     volumes:
-      - bizflow_postgres_data:/var/lib/postgresql/data
+      - bizflow_postgres_data:/var/lib/postgresql
 
     shm_size: 128mb
 
