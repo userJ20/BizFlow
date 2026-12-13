@@ -20,7 +20,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-@router.get("/login")
+@router.get(
+    "/login",
+    status_code=status.HTTP_302_FOUND,
+    response_class=RedirectResponse,
+    description=(
+        "Starts Google OAuth. Open this URL as a browser navigation; "
+        "Swagger's Execute button cannot follow Google's cross-origin redirect."
+    ),
+)
 async def login(request: Request):
     ensure_google_configured()
 

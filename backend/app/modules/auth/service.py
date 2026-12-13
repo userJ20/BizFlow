@@ -32,6 +32,12 @@ oauth.register(
 
 def ensure_google_configured() -> None:
     """Ensure Google OAuth credentials are configured."""
+    if not settings.owner_email or not settings.owner_email.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The authorized owner email is not configured.",
+        )
+
     if not settings.google_client_id or not settings.google_client_secret:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -62,7 +68,13 @@ def get_or_create_owner(
         )
 
     normalized_email = email.strip().lower()
-    authorized_email = settings.owner_email.strip().lower()
+    authorized_email = (settings.owner_email or "").strip().lower()
+
+    if not authorized_email:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The authorized owner email is not configured.",
+        )
 
     if normalized_email != authorized_email:
         raise HTTPException(

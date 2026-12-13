@@ -5,8 +5,9 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -21,40 +22,45 @@ Direction = Literal["receivable", "payable"]
 Amount = Field(gt=0, max_digits=14, decimal_places=2)
 
 
-class AccountIn(BaseModel):
+class Input(BaseModel):
+    # Trim first, so "   " fails min_length instead of being saved blank.
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class AccountIn(Input):
     name: str = Field(min_length=1, max_length=100)
     kind: Literal["cash", "bank"]
-    opening_balance: Decimal = Decimal(0)
+    opening_balance: Decimal = Field(Decimal(0), max_digits=14, decimal_places=2)
 
 
-class ObligationIn(BaseModel):
+class ObligationIn(Input):
     direction: Direction
-    source: str
+    source: str = Field(min_length=1, max_length=30)
     party_name: str = Field(min_length=1, max_length=255)
     amount: Decimal = Amount
     due_date: date | None = None
 
 
-class PaymentIn(BaseModel):
+class PaymentIn(Input):
     id: uuid.UUID
     account_id: uuid.UUID
     amount: Decimal = Amount
     paid_on: date
-    method: str
-    reference: str = ""
-    notes: str = ""
+    method: str = Field(min_length=1, max_length=30)
+    reference: str = Field("", max_length=100)
+    notes: str = Field("", max_length=500)
     new_due_date: date | None = None
 
 
-class BrokerageIn(BaseModel):
-    buyer: str
-    seller: str
+class BrokerageIn(Input):
+    buyer: str = Field(min_length=1, max_length=255)
+    seller: str = Field(min_length=1, max_length=255)
     deal_value: Decimal = Amount
     percent: Decimal | None = Field(None, gt=0, le=100)
-    fixed: Decimal | None = Field(None, gt=0)
+    fixed: Decimal | None = Field(None, gt=0, max_digits=14, decimal_places=2)
     payer: Literal["buyer", "seller"]
     deal_date: date
-    terms_days: int = Field(0, ge=0)
+    terms_days: int = Field(0, ge=0, le=3650)
 
 
 def paid(db: Session, oid: uuid.UUID, owner_id: uuid.UUID) -> Decimal:
@@ -143,7 +149,11 @@ def add_account(
     )
 
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "An account with this name already exists")
     db.refresh(row)
 
     return {"id": row.id}
@@ -342,6 +352,9 @@ def brokerage(
             body.deal_value * body.percent / 100
         ).quantize(Decimal("0.01"))
     )
+
+    if fee <= 0:
+        raise HTTPException(422, "Brokerage amount rounds to zero")
 
     due = body.deal_date + timedelta(days=body.terms_days)
 

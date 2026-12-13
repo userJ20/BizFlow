@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
 
     # Authorized BizFlow owner
-    owner_email: str
+    owner_email: str | None = None
 
     # Session security
     session_secret: SecretStr = SecretStr(

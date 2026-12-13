@@ -99,6 +99,7 @@ class DueDateChange(Base):
     obligation_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("obligations.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
     )
 
     old_date: Mapped[date | None]
