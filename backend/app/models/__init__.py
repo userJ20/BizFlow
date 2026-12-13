@@ -2,4 +2,19 @@
 from app.models.customer import Customer
 from app.models.supplier import Supplier
 
-__all__ = ["Owner", "Customer", "Supplier"]
+from app.modules.finance.models import (
+    Account,
+    Obligation,
+    DueDateChange,
+    Payment,
+)
+
+__all__ = [
+    "Owner",
+    "Customer",
+    "Supplier",
+    "Account",
+    "Obligation",
+    "DueDateChange",
+    "Payment",
+]
