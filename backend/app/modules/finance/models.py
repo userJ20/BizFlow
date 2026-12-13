@@ -1,0 +1,150 @@
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Numeric,
+    String,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+Money = Numeric(14, 2)
+
+
+def pk():
+    return mapped_column(primary_key=True, default=uuid.uuid4)
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "name",
+            name="uq_accounts_owner_name",
+        ),
+        UniqueConstraint(
+            "id",
+            "owner_id",
+            name="uq_accounts_id_owner",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = pk()
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("owners.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+
+    name: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    kind: Mapped[str] = mapped_column(String(4))  # cash | bank
+
+    opening_balance: Mapped[Decimal] = mapped_column(
+        Money,
+        default=0,
+    )
+
+
+class Obligation(Base):
+    """One receivable or payable. Balances are derived from its payments."""
+
+    __tablename__ = "obligations"
+
+    __table_args__ = (
+        CheckConstraint("amount > 0"),
+        UniqueConstraint(
+            "id",
+            "owner_id",
+            name="uq_obligations_id_owner",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = pk()
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("owners.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+
+    direction: Mapped[str] = mapped_column(String(10))
+    source: Mapped[str] = mapped_column(String(30))
+    party_name: Mapped[str] = mapped_column(String(255))
+    amount: Mapped[Decimal] = mapped_column(Money)
+
+    original_due: Mapped[date | None]
+    due_date: Mapped[date | None]
+
+
+class DueDateChange(Base):
+    __tablename__ = "due_date_changes"
+
+    id: Mapped[uuid.UUID] = pk()
+
+    obligation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("obligations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    old_date: Mapped[date | None]
+    new_date: Mapped[date]
+
+    changed_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(),
+    )
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+
+    __table_args__ = (
+        CheckConstraint("amount > 0"),
+        ForeignKeyConstraint(
+            ["obligation_id", "owner_id"],
+            ["obligations.id", "obligations.owner_id"],
+            name="fk_payments_obligation_owner",
+        ),
+        ForeignKeyConstraint(
+            ["account_id", "owner_id"],
+            ["accounts.id", "accounts.owner_id"],
+            name="fk_payments_account_owner",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = pk()  # client-generated: blocks duplicates
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("owners.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+
+    obligation_id: Mapped[uuid.UUID] = mapped_column(
+        nullable=False,
+    )
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        nullable=False,
+    )
+
+    amount: Mapped[Decimal] = mapped_column(Money)
+    paid_on: Mapped[date]
+    method: Mapped[str] = mapped_column(String(30))
+    reference: Mapped[str] = mapped_column(String(100), default="")
+    notes: Mapped[str] = mapped_column(String(500), default="")

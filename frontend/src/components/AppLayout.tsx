@@ -1,8 +1,12 @@
+
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+
+import { getCurrentOwner, logoutOwner } from "@/app/auth/session";
+import type { Owner } from "@/app/auth/types";
 
 const navigation = [
   {
@@ -49,11 +53,77 @@ export default function AppLayout({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
+
   const [collapsed, setCollapsed] = useState(false);
+  const [owner, setOwner] = useState<Owner | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function checkSession() {
+      const currentOwner = await getCurrentOwner();
+
+      if (!active) return;
+
+      if (!currentOwner) {
+        router.replace("/login");
+        return;
+      }
+
+      setOwner(currentOwner);
+      setLoading(false);
+    }
+
+    checkSession();
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+
+    setLoggingOut(true);
+
+    try {
+      await logoutOwner();
+      setOwner(null);
+      router.replace("/login");
+    } catch (error) {
+      console.error("Logout failed:", error);
+      setLoggingOut(false);
+    }
+  };
 
   const activePage =
-    navigation.flatMap((group) => group.items).find(([, href]) => href === pathname)?.[0] ??
-    "Dashboard";
+    navigation
+      .flatMap((group) => group.items)
+      .find(([, href]) => href === pathname)?.[0] ?? "Dashboard";
+
+  const ownerInitials =
+    owner?.display_name
+      ?.split(" ")
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0].toUpperCase())
+      .join("") || "BO";
+
+  if (loading || !owner) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#0b0d0c] text-[#f0f2ee]">
+        <div className="text-center">
+          <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-[#29372d] border-t-[#4cce8a]" />
+          <p className="mt-4 text-sm text-[#89958c]">
+            Verifying owner session...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#0b0d0c] text-[#f0f2ee]">
@@ -66,6 +136,7 @@ export default function AppLayout({
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#173c2a] text-xl font-bold text-[#4cce8a]">
             B
           </div>
+
           {!collapsed && (
             <div>
               <h1 className="text-lg font-semibold">BizFlow</h1>
@@ -84,8 +155,10 @@ export default function AppLayout({
                   {group.section}
                 </p>
               )}
+
               {group.items.map(([name, href]) => {
                 const active = pathname === href;
+
                 return (
                   <Link
                     key={href}
@@ -108,20 +181,38 @@ export default function AppLayout({
 
         <div className="border-t border-[#252b26] p-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#28332b] text-sm text-[#78d59e]">
-              BO
-            </div>
+            {owner.picture_url ? (
+              <img
+                src={owner.picture_url}
+                alt="Owner profile"
+                referrerPolicy="no-referrer"
+                className="h-9 w-9 rounded-full object-cover"
+              />
+            ) : (
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#28332b] text-sm text-[#78d59e]">
+                {ownerInitials}
+              </div>
+            )}
+
             {!collapsed && (
-              <div>
-                <p className="text-sm font-medium">Business Owner</p>
-                <p className="text-xs text-[#788279]">Owner account</p>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">
+                  {owner.display_name || "Business Owner"}
+                </p>
+                <p className="truncate text-xs text-[#788279]">
+                  {owner.email}
+                </p>
               </div>
             )}
           </div>
         </div>
       </aside>
 
-      <main className={`min-h-screen transition-all ${collapsed ? "ml-[76px]" : "ml-[250px]"}`}>
+      <main
+        className={`min-h-screen transition-all ${
+          collapsed ? "ml-[76px]" : "ml-[250px]"
+        }`}
+      >
         <header className="sticky top-0 z-20 flex h-[76px] items-center justify-between border-b border-[#252b26] bg-[#0d100e]/95 px-7 backdrop-blur">
           <div className="flex items-center gap-4">
             <button
@@ -131,6 +222,7 @@ export default function AppLayout({
             >
               ☰
             </button>
+
             <div>
               <h2 className="text-[15px] font-semibold">{activePage}</h2>
               <p className="text-[11px] text-[#778078]">
@@ -138,20 +230,33 @@ export default function AppLayout({
               </p>
             </div>
           </div>
+
           <div className="flex items-center gap-3">
             <span className="hidden text-xs text-[#7fc99b] sm:block">
-              ● Server online
+              ◉ Server online
             </span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#29372d] text-xs text-[#80d4a1]">
-              BO
-            </div>
-            <Link
-              href="/"
-              className="rounded-lg border border-[#344238] px-3 py-2 text-xs font-medium text-[#c2ccc4] transition hover:border-[#4cce8a] hover:bg-[#17231a] hover:text-white"
-              title="Return to welcome page"
+
+            {owner.picture_url ? (
+              <img
+                src={owner.picture_url}
+                alt="Owner profile"
+                referrerPolicy="no-referrer"
+                className="h-8 w-8 rounded-full object-cover"
+              />
+            ) : (
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#29372d] text-xs text-[#80d4a1]">
+                {ownerInitials}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={loggingOut}
+              className="rounded-lg border border-[#344238] px-3 py-2 text-xs font-medium text-[#c2ccc4] transition hover:border-[#4cce8a] hover:bg-[#17231a] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Log out
-            </Link>
+              {loggingOut ? "Signing out..." : "Log out"}
+            </button>
           </div>
         </header>
 
