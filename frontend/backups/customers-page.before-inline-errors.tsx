@@ -2,7 +2,6 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import AppLayout from "@/components/AppLayout";
 
 type LedgerEntry = {
   id: string;
@@ -283,7 +282,7 @@ export default function CustomersPage() {
     "rounded-lg bg-[#26774b] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#318c5b]";
 
   return (
-    <AppLayout>
+    <>
       <div className="mx-auto max-w-[1600px] p-7">
         {!storageReady && (
           <p className="mb-4 text-xs text-[#8e988f]">
@@ -556,7 +555,7 @@ export default function CustomersPage() {
                 </div>
               </>
             ) : (
-              <div className="flex min-h-[350px] items-center justify-center text-center">
+              <div className="flex min-h-87.5 items-center justify-center text-center">
                 <div>
                   <p className="text-base font-medium">Select a customer</p>
                   <p className="mt-2 text-sm text-[#788279]">
@@ -568,6 +567,6 @@ export default function CustomersPage() {
           </div>
         </section>
       </div>
-    </AppLayout>
+    </>
   );
 }

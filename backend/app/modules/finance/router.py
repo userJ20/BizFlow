@@ -13,7 +13,9 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
-from .models import Account, DueDateChange, Obligation, Payment
+from app.models.customer import Customer
+from app.models.supplier import Supplier
+from .models import Account, DueDateChange, Entry, Obligation, Payment
 
 
 router = APIRouter(prefix="/api/finance", tags=["Finance"])
@@ -36,8 +38,11 @@ class AccountIn(Input):
 class ObligationIn(Input):
     direction: Direction
     source: str = Field(min_length=1, max_length=30)
-    party_name: str = Field(min_length=1, max_length=255)
+    party_name: str = Field("", max_length=255)  # blank when a customer/supplier is linked
+    customer_id: uuid.UUID | None = None
+    supplier_id: uuid.UUID | None = None
     amount: Decimal = Amount
+    raised_on: date | None = None
     due_date: date | None = None
 
 
@@ -99,6 +104,9 @@ def view(db: Session, obligation: Obligation, owner_id: uuid.UUID):
         direction=obligation.direction,
         source=obligation.source,
         party_name=obligation.party_name,
+        customer_id=obligation.customer_id,
+        supplier_id=obligation.supplier_id,
+        raised_on=obligation.raised_on,
         amount=obligation.amount,
         paid=done,
         outstanding=left,
@@ -118,11 +126,26 @@ def create_obligation(
     body: ObligationIn,
     owner: Owner,
 ):
+    if body.customer_id and body.supplier_id:
+        raise HTTPException(422, "Link a customer or a supplier, not both")
+    linked = None
+    for model, pid in ((Customer, body.customer_id), (Supplier, body.supplier_id)):
+        if pid:
+            linked = db.scalar(select(model).where(model.id == pid, model.owner_id == owner.id))
+            if linked is None:
+                raise HTTPException(404, f"{model.__name__} not found")
+    name = linked.name if linked else body.party_name
+    if not name:
+        raise HTTPException(422, "Give a party name or link a customer or supplier")
+
     row = Obligation(
         owner_id=owner.id,
         direction=body.direction,
         source=body.source,
-        party_name=body.party_name.strip(),
+        party_name=name,
+        customer_id=body.customer_id,
+        supplier_id=body.supplier_id,
+        raised_on=body.raised_on or date.today(),
         amount=body.amount,
         original_due=body.due_date,
         due_date=body.due_date,
@@ -172,6 +195,8 @@ def add_obligation(
 def obligations(
     direction: Direction | None = None,
     source: str | None = None,
+    customer_id: uuid.UUID | None = None,
+    supplier_id: uuid.UUID | None = None,
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
@@ -186,6 +211,12 @@ def obligations(
 
     if source:
         query = query.where(Obligation.source == source)
+
+    if customer_id:
+        query = query.where(Obligation.customer_id == customer_id)
+
+    if supplier_id:
+        query = query.where(Obligation.supplier_id == supplier_id)
 
     return [
         view(db, obligation, owner.id)
@@ -235,6 +266,9 @@ def pay(
 
     if account is None:
         raise HTTPException(404, "Account not found")
+
+    if (body.method == "cash") != (account.kind == "cash"):
+        raise HTTPException(422, "Cash payments use a cash account; other methods use a bank account")
 
     outstanding = obligation.amount - paid(
         db, obligation.id, owner.id
@@ -291,49 +325,116 @@ def book(
     if account is None:
         raise HTTPException(404, "Account not found")
 
+    moves = [
+        dict(entry_id=None, date=p.paid_on, party=o.party_name, source=o.source,
+             amount=p.amount if o.direction == "receivable" else -p.amount,
+             reference=p.reference)
+        for p, o in db.execute(
+            select(Payment, Obligation)
+            .join(Obligation, Obligation.id == Payment.obligation_id)
+            .where(Payment.account_id == aid, Payment.owner_id == owner.id)
+        )
+    ]
+    entries = db.scalars(select(Entry).where(Entry.account_id == aid, Entry.owner_id == owner.id))
+    reversed_ids = set(db.scalars(select(Entry.reverses_id).where(Entry.owner_id == owner.id)))
+    moves += [
+        dict(entry_id=e.id, date=e.entry_date, party=e.description, source=e.category,
+             amount=e.amount, reference="",
+             reversible=e.reverses_id is None and e.id not in reversed_ids)
+        for e in entries
+    ]
+
     balance = account.opening_balance
-    rows = []
-
-    query = (
-        select(Payment, Obligation)
-        .join(
-            Obligation,
-            Obligation.id == Payment.obligation_id,
-        )
-        .where(
-            Payment.account_id == aid,
-            Payment.owner_id == owner.id,
-            Obligation.owner_id == owner.id,
-        )
-        .order_by(Payment.paid_on)
-    )
-
-    for payment, obligation in db.execute(query):
-        signed = (
-            payment.amount
-            if obligation.direction == "receivable"
-            else -payment.amount
-        )
-
-        balance += signed
-
-        rows.append(
-            dict(
-                date=payment.paid_on,
-                party=obligation.party_name,
-                source=obligation.source,
-                amount=signed,
-                balance=balance,
-                reference=payment.reference,
-            )
-        )
+    for row in sorted(moves, key=lambda m: m["date"]):
+        balance += row["amount"]
+        row["balance"] = balance
 
     return dict(
         account=account.name,
         opening=account.opening_balance,
         closing=balance,
-        entries=rows,
+        entries=sorted(moves, key=lambda m: m["date"]),
     )
+
+
+class EntryIn(Input):
+    id: uuid.UUID  # client-generated: blocks duplicates
+    account_id: uuid.UUID
+    amount: Decimal = Field(max_digits=14, decimal_places=2)
+    entry_date: date
+    category: str = Field(min_length=1, max_length=50)
+    description: str = Field(min_length=1, max_length=500)
+    to_account_id: uuid.UUID | None = None  # set for a transfer
+
+
+def owned_account(db: Session, aid: uuid.UUID, owner_id: uuid.UUID) -> Account:
+    account = db.scalar(select(Account).where(Account.id == aid, Account.owner_id == owner_id))
+    if account is None:
+        raise HTTPException(404, "Account not found")
+    return account
+
+
+@router.post("/entries", status_code=status.HTTP_201_CREATED)
+def add_entry(
+    body: EntryIn,
+    db: Session = Depends(get_db),
+    owner: Owner = Depends(get_current_owner),
+):
+    old = db.get(Entry, body.id)
+    if old is not None:
+        if old.owner_id != owner.id or old.account_id != body.account_id or abs(old.amount) != abs(body.amount):
+            raise HTTPException(409, "Entry ID already used")
+        return {"id": old.id}
+
+    if body.amount == 0:
+        raise HTTPException(422, "Amount cannot be zero")
+    owned_account(db, body.account_id, owner.id)
+
+    common = dict(owner_id=owner.id, entry_date=body.entry_date,
+                  category=body.category, description=body.description)
+    amount, transfer_id = body.amount, None
+    if body.to_account_id:
+        owned_account(db, body.to_account_id, owner.id)
+        if body.to_account_id == body.account_id or amount < 0:
+            raise HTTPException(422, "Transfer needs two accounts and a positive amount")
+        transfer_id, amount = body.id, -amount
+        db.add(Entry(id=uuid.uuid4(), account_id=body.to_account_id, amount=body.amount,
+                     transfer_id=transfer_id, **common))
+    db.add(Entry(id=body.id, account_id=body.account_id, amount=amount,
+                 transfer_id=transfer_id, **common))
+    db.commit()
+    return {"id": body.id}
+
+
+@router.post("/entries/{eid}/reverse", status_code=status.HTTP_201_CREATED)
+def reverse_entry(
+    eid: uuid.UUID,
+    db: Session = Depends(get_db),
+    owner: Owner = Depends(get_current_owner),
+):
+    entry = db.scalar(select(Entry).where(Entry.id == eid, Entry.owner_id == owner.id))
+    if entry is None:
+        raise HTTPException(404, "Entry not found")
+    if entry.reverses_id:
+        raise HTTPException(422, "A reversal cannot be reversed")
+
+    # Both sides of a transfer are reversed together.
+    rows = [entry]
+    if entry.transfer_id:
+        rows = db.scalars(select(Entry).where(
+            Entry.transfer_id == entry.transfer_id, Entry.owner_id == owner.id,
+            Entry.reverses_id.is_(None))).all()
+    for row in rows:
+        db.add(Entry(owner_id=owner.id, account_id=row.account_id, amount=-row.amount,
+                     entry_date=date.today(), category="Reversal",
+                     description=f"Reversal: {row.description}"[:500],
+                     transfer_id=row.transfer_id, reverses_id=row.id))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Already reversed")
+    return {"reversed": len(rows)}
 
 
 @router.post("/brokerage", status_code=status.HTTP_201_CREATED)
@@ -414,3 +515,63 @@ def history(
         )
         for payment, obligation in db.execute(query)
     ]
+
+
+# Balance sign: positive means the party owes you; negative means you owe them.
+SIGN = {"receivable": 1, "payable": -1}
+Kind = Literal["customer", "supplier"]
+
+
+@router.get("/balances")
+def balances(
+    db: Session = Depends(get_db),
+    owner: Owner = Depends(get_current_owner),
+):
+    totals: dict[tuple[str, uuid.UUID], dict] = {}
+    for o in db.scalars(select(Obligation).where(
+        Obligation.owner_id == owner.id,
+        (Obligation.customer_id.is_not(None)) | (Obligation.supplier_id.is_not(None)),
+    )):
+        kind, pid = ("customer", o.customer_id) if o.customer_id else ("supplier", o.supplier_id)
+        row = totals.setdefault((kind, pid), dict(kind=kind, id=pid, receivable=Decimal(0), payable=Decimal(0)))
+        row[o.direction] += o.amount - paid(db, o.id, owner.id)
+
+    names = {c.id: c.name for c in db.scalars(select(Customer).where(Customer.owner_id == owner.id))}
+    names |= {s.id: s.name for s in db.scalars(select(Supplier).where(Supplier.owner_id == owner.id))}
+    out = []
+    for row in totals.values():
+        row["name"] = names.get(row["id"], "")
+        row["net"] = row["receivable"] - row["payable"]
+        out.append(row)
+    return sorted(out, key=lambda r: r["name"].lower())
+
+
+@router.get("/ledger/{kind}/{pid}")
+def ledger(
+    kind: Kind,
+    pid: uuid.UUID,
+    db: Session = Depends(get_db),
+    owner: Owner = Depends(get_current_owner),
+):
+    model, column = (Customer, Obligation.customer_id) if kind == "customer" else (Supplier, Obligation.supplier_id)
+    party = db.scalar(select(model).where(model.id == pid, model.owner_id == owner.id))
+    if party is None:
+        raise HTTPException(404, f"{kind.title()} not found")
+
+    lines = []
+    for o in db.scalars(select(Obligation).where(Obligation.owner_id == owner.id, column == pid)):
+        sign = SIGN[o.direction]
+        lines.append((o.raised_on, 0, dict(
+            date=o.raised_on, type=o.direction, source=o.source,
+            description=f"{o.direction.title()} ({o.source})", amount=sign * o.amount)))
+        for p in db.scalars(select(Payment).where(Payment.obligation_id == o.id, Payment.owner_id == owner.id)):
+            lines.append((p.paid_on, 1, dict(
+                date=p.paid_on, type="payment", source=p.method,
+                description=f"Payment ({p.method})" + (f" {p.reference}" if p.reference else ""),
+                amount=-sign * p.amount)))
+
+    balance, rows = Decimal(0), []
+    for _, _, line in sorted(lines, key=lambda x: (x[0], x[1])):
+        balance += line["amount"]
+        rows.append(line | dict(balance=balance))
+    return dict(kind=kind, id=pid, name=party.name, balance=balance, entries=rows)
