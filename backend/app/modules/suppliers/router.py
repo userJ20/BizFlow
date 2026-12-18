@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -145,6 +146,13 @@ def delete_supplier(
         )
 
     db.delete(supplier)
-    db.commit()
+    try:
+        db.commit()
+    except (IntegrityError, ProgrammingError):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This supplier has financial records and cannot be deleted.",
+        )
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

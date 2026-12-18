@@ -68,6 +68,10 @@ class Obligation(Base):
 
     __table_args__ = (
         CheckConstraint("amount > 0"),
+        CheckConstraint(
+            "customer_id IS NULL OR supplier_id IS NULL",
+            name="ck_obligations_one_party",
+        ),
         UniqueConstraint(
             "id",
             "owner_id",
@@ -86,6 +90,21 @@ class Obligation(Base):
     direction: Mapped[str] = mapped_column(String(10))
     source: Mapped[str] = mapped_column(String(30))
     party_name: Mapped[str] = mapped_column(String(255))
+
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        index=True,
+    )
+
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("suppliers.id", ondelete="RESTRICT"),
+        index=True,
+    )
+
+    raised_on: Mapped[date] = mapped_column(
+        server_default=func.current_date(),
+    )
+
     amount: Mapped[Decimal] = mapped_column(Money)
 
     original_due: Mapped[date | None]
@@ -151,6 +170,42 @@ class Payment(Base):
     notes: Mapped[str] = mapped_column(String(500), default="")
 
 
+class Entry(Base):
+    """Money moved without an obligation. Never edited or deleted, only reversed."""
+
+    __tablename__ = "entries"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["account_id", "owner_id"],
+            ["accounts.id", "accounts.owner_id"],
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = pk()
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("owners.id"),
+        index=True,
+    )
+
+    account_id: Mapped[uuid.UUID]
+
+    amount: Mapped[Decimal] = mapped_column(
+        Money,
+    )  # + money in, - money out
+
+    entry_date: Mapped[date]
+    category: Mapped[str] = mapped_column(String(50))
+    description: Mapped[str] = mapped_column(String(500))
+    transfer_id: Mapped[uuid.UUID | None]
+    reverses_id: Mapped[uuid.UUID | None] = mapped_column(unique=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(),
+    )
+
+
 class BankTransaction(Base):
     __tablename__ = "bank_transactions"
 
@@ -194,7 +249,9 @@ class BankTransaction(Base):
         nullable=False,
     )
 
-    transaction_date: Mapped[date] = mapped_column(nullable=False)
+    transaction_date: Mapped[date] = mapped_column(
+        nullable=False,
+    )
 
     description: Mapped[str] = mapped_column(
         String(255),
