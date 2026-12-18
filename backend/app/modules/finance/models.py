@@ -1,3 +1,4 @@
+
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -127,7 +128,7 @@ class Payment(Base):
         ),
     )
 
-    id: Mapped[uuid.UUID] = pk()  # client-generated: blocks duplicates
+    id: Mapped[uuid.UUID] = pk()
 
     owner_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("owners.id", ondelete="RESTRICT"),
@@ -148,3 +149,79 @@ class Payment(Base):
     method: Mapped[str] = mapped_column(String(30))
     reference: Mapped[str] = mapped_column(String(100), default="")
     notes: Mapped[str] = mapped_column(String(500), default="")
+
+
+class BankTransaction(Base):
+    __tablename__ = "bank_transactions"
+
+    __table_args__ = (
+        CheckConstraint(
+            "amount > 0",
+            name="ck_bank_transactions_amount_positive",
+        ),
+        ForeignKeyConstraint(
+            ["account_id", "owner_id"],
+            ["accounts.id", "accounts.owner_id"],
+            name="fk_bank_transactions_account_owner",
+        ),
+        ForeignKeyConstraint(
+            ["linked_account_id", "owner_id"],
+            ["accounts.id", "accounts.owner_id"],
+            name="fk_bank_transactions_linked_account_owner",
+        ),
+    )
+
+    # Client-generated UUID for duplicate-submission protection.
+    id: Mapped[uuid.UUID] = pk()
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("owners.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        nullable=False,
+    )
+
+    kind: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+    )
+
+    amount: Mapped[Decimal] = mapped_column(
+        Money,
+        nullable=False,
+    )
+
+    transaction_date: Mapped[date] = mapped_column(nullable=False)
+
+    description: Mapped[str] = mapped_column(
+        String(255),
+        default="",
+    )
+
+    party: Mapped[str] = mapped_column(
+        String(255),
+        default="",
+    )
+
+    reference: Mapped[str] = mapped_column(
+        String(100),
+        default="",
+    )
+
+    notes: Mapped[str] = mapped_column(
+        String(500),
+        default="",
+    )
+
+    # Shared identifier for the debit and credit sides of a transfer.
+    transfer_id: Mapped[uuid.UUID | None] = mapped_column(
+        nullable=True,
+        index=True,
+    )
+
+    linked_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        nullable=True,
+    )

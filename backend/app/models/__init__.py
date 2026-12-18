@@ -9,6 +9,14 @@ from app.modules.finance.models import (
     Payment,
 )
 
+from app.modules.trading.models import (
+    StockBatch,
+    StockSale,
+    DirectTradingDeal,
+    DirectTradingPurchase,
+    DirectTradingSale,
+)
+
 __all__ = [
     "Owner",
     "Customer",
@@ -17,4 +25,9 @@ __all__ = [
     "Obligation",
     "DueDateChange",
     "Payment",
+    "StockBatch",
+    "StockSale",
+    "DirectTradingDeal",
+    "DirectTradingPurchase",
+    "DirectTradingSale",
 ]
