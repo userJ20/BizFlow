@@ -1,95 +1,125 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import { api, ApiError } from "@/lib/api";
 
 type PurchaseType = "Diamond" | "Gold" | "Labour";
+type CostingMode = "manual" | "automatic";
 type PaymentStatus = "Pending" | "Partially Paid" | "Paid";
+
 type Purchase = {
-  id: number;
-  type: PurchaseType;
+  id: string;
+  purchase_type: PurchaseType;
   date: string;
-  dueDate?: string;
+  due_date: string | null;
   supplier: string;
-  pieces?: number;
-  carats?: number;
-  diamondQuality?: string;
-  goldWeight?: number;
-  goldQuality?: string;
-  weight?: number;
-  quality?: string;
-  rate: number;
-  total: number;
-  labourParty?: string;
+  pieces: number | null;
+  quantity: string | number;
+  quality: string;
+  rate: string | number;
+  total: string | number;
 };
+
 type Product = {
-  id: number;
+  id: string;
   name: string;
   description: string;
   date: string;
-  diamondPurchaseId: number | null;
-  diamondCarats: number;
-  goldPurchaseId: number | null;
-  goldWeight: number;
-  labourPurchaseId: number | null;
-  labourWeight: number;
-  additionalCharges: number;
-  diamondCost: number;
-  goldCost: number;
-  labourCost: number;
-  totalCost: number;
+  costing_mode: CostingMode;
+  diamond_cost: string | number;
+  gold_cost: string | number;
+  labour_cost: string | number;
+  additional_charges: string | number;
+  total_cost: string | number;
   sold: boolean;
 };
-type Sale = {
-  id: number;
-  productId: number;
-  customer: string;
-  sellingPrice: number;
-  saleDate: string;
-  dueDate?: string;
-  paymentStatus: PaymentStatus;
-};
-type StoredData = { purchases: Purchase[]; products: Product[]; sales: Sale[] };
 
-const STORAGE_KEY = "bizflow.jewellery.v1";
-const inputClass = "mt-2 w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2.5 text-sm text-white outline-none focus:border-[#389966]";
+type Sale = {
+  id: string;
+  product_id: string;
+  customer: string;
+  selling_price: string | number;
+  sale_date: string;
+  due_date: string | null;
+  payment_status: PaymentStatus;
+};
+
+type ProductMaterial = {
+  id: string;
+  product_id: string;
+  purchase_id: string;
+  material_type: PurchaseType;
+  quantity_used: string | number;
+  rate_snapshot: string | number;
+  calculated_cost: string | number;
+};
+
+type MaterialLine = {
+  purchase_id: string;
+  quantity_used: string;
+};
+
+const inputClass =
+  "mt-2 w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2.5 text-sm text-white outline-none focus:border-[#389966]";
+const labelClass = "block text-xs text-[#aab3aa]";
 const cardClass = "rounded-xl border border-[#252b26] bg-[#111512] p-5";
-const buttonClass = "rounded-lg bg-[#26774b] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#318c5b] disabled:cursor-not-allowed disabled:opacity-50";
-const mutedLabel = "block text-xs text-[#aab3aa]";
-const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(Number.isFinite(value) ? value : 0);
-const numberValue = (value: string) => Number(value || 0);
+const buttonClass =
+  "rounded-lg bg-[#26774b] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#318c5b] disabled:cursor-not-allowed disabled:opacity-50";
+
+const numberValue = (value: string | number | null | undefined) =>
+  Number(value ?? 0) || 0;
+
+const money = (value: string | number | null | undefined) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(numberValue(value));
+
+function localDate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 
 export default function JewelleryPage() {
+  const [tab, setTab] = useState<"purchases" | "production" | "sales">("purchases");
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
-  const [storageReady, setStorageReady] = useState(false);
+  const [materialsByProduct, setMaterialsByProduct] = useState<ProductMaterial[]>([]);
+  const [today, setToday] = useState("");
   const [message, setMessage] = useState("");
-  const [tab, setTab] = useState<"purchases" | "production" | "sales">("purchases");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // Purchase form
   const [purchaseType, setPurchaseType] = useState<PurchaseType>("Diamond");
   const [purchaseDate, setPurchaseDate] = useState("");
   const [purchaseDueDate, setPurchaseDueDate] = useState("");
   const [supplier, setSupplier] = useState("");
   const [pieces, setPieces] = useState("");
-  const [carats, setCarats] = useState("");
-  const [diamondQuality, setDiamondQuality] = useState("");
-  const [goldWeight, setGoldWeight] = useState("");
-  const [goldQuality, setGoldQuality] = useState("");
-  const [goldRate, setGoldRate] = useState("");
-  const [labourParty, setLabourParty] = useState("");
-  const [labourWeight, setLabourWeight] = useState("");
-  const [labourQuality, setLabourQuality] = useState("");
-  const [labourRate, setLabourRate] = useState("");
+  const [purchaseQuantity, setPurchaseQuantity] = useState("");
+  const [quality, setQuality] = useState("");
+  const [purchaseRate, setPurchaseRate] = useState("");
+
+  // Production form
   const [productName, setProductName] = useState("");
   const [productDescription, setProductDescription] = useState("");
   const [productionDate, setProductionDate] = useState("");
-  const [diamondPurchaseId, setDiamondPurchaseId] = useState("");
-  const [diamondUsed, setDiamondUsed] = useState("");
-  const [goldPurchaseId, setGoldPurchaseId] = useState("");
-  const [goldUsed, setGoldUsed] = useState("");
-  const [labourPurchaseId, setLabourPurchaseId] = useState("");
-  const [labourUsed, setLabourUsed] = useState("");
+  const [costingMode, setCostingMode] = useState<CostingMode>("automatic");
+  const [diamondCost, setDiamondCost] = useState("");
+  const [goldCost, setGoldCost] = useState("");
+  const [labourCost, setLabourCost] = useState("");
   const [additionalCharges, setAdditionalCharges] = useState("");
+  const [materialLines, setMaterialLines] = useState<MaterialLine[]>([
+    { purchase_id: "", quantity_used: "" },
+  ]);
+
+  // Sale form
   const [saleProductId, setSaleProductId] = useState("");
   const [customer, setCustomer] = useState("");
   const [sellingPrice, setSellingPrice] = useState("");
@@ -97,176 +127,1012 @@ export default function JewelleryPage() {
   const [saleDueDate, setSaleDueDate] = useState("");
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>("Pending");
 
-  useEffect(() => {
-    const today = new Date().toISOString().slice(0, 10);
-    setPurchaseDate(today);
-    setProductionDate(today);
-    setSaleDate(today);
+  const loadAll = useCallback(async () => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as Partial<StoredData>;
-        if (Array.isArray(parsed.purchases)) setPurchases(parsed.purchases);
-        if (Array.isArray(parsed.products)) setProducts(parsed.products);
-        if (Array.isArray(parsed.sales)) setSales(parsed.sales);
-      }
-    } catch {
-      setMessage("Could not load jewellery records from this browser.");
+      const [purchaseRows, productRows, saleRows] = await Promise.all([
+        api.get<Purchase[]>("/api/jewellery/purchases"),
+        api.get<Product[]>("/api/jewellery/products"),
+        api.get<Sale[]>("/api/jewellery/sales"),
+      ]);
+
+      setPurchases(purchaseRows);
+      setProducts(productRows);
+      setSales(saleRows);
+
+      // Fetch saved material allocations so the UI can show remaining quantities.
+      const allocationResults = await Promise.all(
+        productRows.map((product) =>
+          api.get<ProductMaterial[]>(
+            `/api/jewellery/products/${product.id}/materials`,
+          ),
+        ),
+      );
+      setMaterialsByProduct(allocationResults.flat());
+    } catch (error) {
+      setMessage(
+        error instanceof ApiError
+          ? error.message
+          : "Could not load jewellery records.",
+      );
     } finally {
-      setStorageReady(true);
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (!storageReady) return;
+    const date = localDate();
+    setToday(date);
+    setPurchaseDate(date);
+    setProductionDate(date);
+    setSaleDate(date);
+    void loadAll();
+  }, [loadAll]);
+
+  const availableProducts = useMemo(
+    () => products.filter((product) => !product.sold),
+    [products],
+  );
+
+  const usedByPurchase = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const material of materialsByProduct) {
+      totals.set(
+        material.purchase_id,
+        (totals.get(material.purchase_id) ?? 0) +
+          numberValue(material.quantity_used),
+      );
+    }
+    return totals;
+  }, [materialsByProduct]);
+
+  const remainingForPurchase = (purchase: Purchase) =>
+    Math.max(
+      0,
+      numberValue(purchase.quantity) -
+        (usedByPurchase.get(purchase.id) ?? 0),
+    );
+
+  const selectedMaterials = materialLines
+    .map((line) => ({
+      line,
+      purchase: purchases.find((purchase) => purchase.id === line.purchase_id),
+    }))
+    .filter(
+      (
+        item,
+      ): item is {
+        line: MaterialLine;
+        purchase: Purchase;
+      } => Boolean(item.purchase),
+    );
+
+  const automaticCostPreview = selectedMaterials.reduce((total, item) => {
+    return (
+      total +
+      numberValue(item.line.quantity_used) * numberValue(item.purchase.rate)
+    );
+  }, 0);
+
+  const manualCostPreview =
+    numberValue(diamondCost) +
+    numberValue(goldCost) +
+    numberValue(labourCost);
+
+  const totalCostPreview =
+    (costingMode === "automatic" ? automaticCostPreview : manualCostPreview) +
+    numberValue(additionalCharges);
+
+  const summary = useMemo(() => {
+    const purchaseValue = purchases.reduce(
+      (sum, purchase) => sum + numberValue(purchase.total),
+      0,
+    );
+    const productionCost = products.reduce(
+      (sum, product) => sum + numberValue(product.total_cost),
+      0,
+    );
+    const salesValue = sales.reduce(
+      (sum, sale) => sum + numberValue(sale.selling_price),
+      0,
+    );
+    const productCostById = new Map(
+      products.map((product) => [product.id, numberValue(product.total_cost)]),
+    );
+    const profit = sales.reduce(
+      (sum, sale) =>
+        sum +
+        numberValue(sale.selling_price) -
+        (productCostById.get(sale.product_id) ?? 0),
+      0,
+    );
+    return { purchaseValue, productionCost, salesValue, profit };
+  }, [purchases, products, sales]);
+
+  function updateMaterialLine(
+    index: number,
+    field: keyof MaterialLine,
+    value: string,
+  ) {
+    setMaterialLines((current) =>
+      current.map((line, lineIndex) =>
+        lineIndex === index ? { ...line, [field]: value } : line,
+      ),
+    );
+  }
+
+  function addMaterialLine() {
+    setMaterialLines((current) => [
+      ...current,
+      { purchase_id: "", quantity_used: "" },
+    ]);
+  }
+
+  function removeMaterialLine(index: number) {
+    setMaterialLines((current) =>
+      current.length === 1
+        ? [{ purchase_id: "", quantity_used: "" }]
+        : current.filter((_, lineIndex) => lineIndex !== index),
+    );
+  }
+
+  async function addPurchase(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!purchaseDate || !supplier.trim()) {
+      setMessage("Enter the supplier and purchase date.");
+      return;
+    }
+
+    const quantity = Number(purchaseQuantity);
+    const rate = Number(purchaseRate);
+    const pieceCount = pieces ? Number(pieces) : undefined;
+
+    if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(rate) || rate <= 0) {
+      setMessage("Enter a valid quantity and rate.");
+      return;
+    }
+    if (purchaseType === "Diamond" && (!pieceCount || pieceCount <= 0 || !Number.isInteger(pieceCount))) {
+      setMessage("Enter a valid whole number of diamond pieces.");
+      return;
+    }
+
+    setSaving(true);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ purchases, products, sales }));
-    } catch {
-      setMessage("Could not save jewellery records. Browser storage may be unavailable or full.");
+      await api.post("/api/jewellery/purchases", {
+        purchase_type: purchaseType,
+        date: purchaseDate,
+        due_date: purchaseDueDate || null,
+        supplier: supplier.trim(),
+        pieces: purchaseType === "Diamond" ? pieceCount : null,
+        quantity: purchaseQuantity,
+        quality: quality.trim(),
+        rate: purchaseRate,
+      });
+
+      setSupplier("");
+      setPieces("");
+      setPurchaseQuantity("");
+      setQuality("");
+      setPurchaseRate("");
+      setPurchaseDueDate("");
+      setMessage(`${purchaseType} purchase saved.`);
+      await loadAll();
+    } catch (error) {
+      setMessage(
+        error instanceof ApiError ? error.message : "Could not save purchase.",
+      );
+    } finally {
+      setSaving(false);
     }
-  }, [purchases, products, sales, storageReady]);
+  }
 
-  const diamondPurchases = purchases.filter((item) => item.type === "Diamond");
-  const goldPurchases = purchases.filter((item) => item.type === "Gold");
-  const labourPurchases = purchases.filter((item) => item.type === "Labour");
-  const availableProducts = products.filter((product) => !product.sold);
-  const selectedDiamond = diamondPurchases.find((item) => item.id === Number(diamondPurchaseId));
-  const selectedGold = goldPurchases.find((item) => item.id === Number(goldPurchaseId));
-  const selectedLabour = labourPurchases.find((item) => item.id === Number(labourPurchaseId));
-  const diamondCostPreview = selectedDiamond && selectedDiamond.carats ? numberValue(diamondUsed) * selectedDiamond.total / selectedDiamond.carats : 0;
-  const goldCostPreview = selectedGold && selectedGold.goldWeight ? numberValue(goldUsed) * selectedGold.total / selectedGold.goldWeight : 0;
-  const labourCostPreview = selectedLabour && selectedLabour.weight ? numberValue(labourUsed) * selectedLabour.total / selectedLabour.weight : 0;
-  const totalCostPreview = diamondCostPreview + goldCostPreview + labourCostPreview + numberValue(additionalCharges);
-  const selectedSaleProduct = products.find((product) => product.id === Number(saleProductId));
-  const summary = useMemo(() => ({
-    purchaseValue: purchases.reduce((sum, item) => sum + item.total, 0),
-    productionCost: products.reduce((sum, item) => sum + item.totalCost, 0),
-    salesValue: sales.reduce((sum, item) => sum + item.sellingPrice, 0),
-    profit: sales.reduce((sum, sale) => sum + sale.sellingPrice - (products.find((product) => product.id === sale.productId)?.totalCost ?? 0), 0),
-  }), [purchases, products, sales]);
-
-  function addPurchase(event: React.FormEvent<HTMLFormElement>) {
+  async function createProduct(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!supplier.trim() || !purchaseDate) { setMessage("Enter the supplier and purchase date."); return; }
-    let purchase: Purchase;
-    if (purchaseType === "Diamond") {
-      const count = numberValue(pieces); const weight = numberValue(carats); const rate = numberValue(goldRate);
-      if (!Number.isInteger(count) || count <= 0 || weight <= 0 || rate <= 0 || !diamondQuality.trim()) { setMessage("Enter valid diamond pieces, carats, quality and rate."); return; }
-      purchase = { id: Date.now(), type: "Diamond", date: purchaseDate, ...(purchaseDueDate ? { dueDate: purchaseDueDate } : {}), supplier: supplier.trim(), pieces: count, carats: weight, diamondQuality: diamondQuality.trim(), rate, total: weight * rate };
-    } else if (purchaseType === "Gold") {
-      const weight = numberValue(goldWeight); const rate = numberValue(goldRate);
-      if (weight <= 0 || rate <= 0 || !goldQuality.trim()) { setMessage("Enter valid gold weight, quality and rate."); return; }
-      purchase = { id: Date.now(), type: "Gold", date: purchaseDate, ...(purchaseDueDate ? { dueDate: purchaseDueDate } : {}), supplier: supplier.trim(), goldWeight: weight, goldQuality: goldQuality.trim(), rate, total: weight * rate };
-    } else {
-      const weight = numberValue(labourWeight); const rate = numberValue(labourRate);
-      if (weight <= 0 || rate <= 0 || !labourParty.trim() || !labourQuality.trim()) { setMessage("Enter labour party, weight, quality and charges per weight unit."); return; }
-      purchase = { id: Date.now(), type: "Labour", date: purchaseDate, ...(purchaseDueDate ? { dueDate: purchaseDueDate } : {}), supplier: supplier.trim(), labourParty: labourParty.trim(), weight, quality: labourQuality.trim(), rate, total: weight * rate };
+
+    if (!productName.trim() || !productionDate) {
+      setMessage("Enter the product name and production date.");
+      return;
     }
-    setPurchases((current) => [purchase, ...current]);
-    setSupplier(""); setPieces(""); setCarats(""); setDiamondQuality(""); setGoldWeight(""); setGoldQuality(""); setGoldRate(""); setLabourParty(""); setLabourWeight(""); setLabourQuality(""); setLabourRate("");
-    setMessage(`${purchaseType} purchase recorded.`);
+
+    const materials = materialLines
+      .filter((line) => line.purchase_id && line.quantity_used.trim())
+      .map((line) => ({
+        purchase_id: line.purchase_id,
+        quantity_used: line.quantity_used,
+      }));
+
+    if (costingMode === "automatic") {
+      if (materials.length === 0) {
+        setMessage("Select at least one material purchase and enter its used quantity.");
+        return;
+      }
+      if (new Set(materials.map((item) => item.purchase_id)).size !== materials.length) {
+        setMessage("Each purchase can only be selected once. Add a different purchase instead.");
+        return;
+      }
+      if (materials.some((item) => !Number.isFinite(Number(item.quantity_used)) || Number(item.quantity_used) <= 0)) {
+        setMessage("Enter a valid quantity used for every selected purchase.");
+        return;
+      }
+    } else if (
+      [diamondCost, goldCost, labourCost, additionalCharges].some(
+        (value) => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0),
+      )
+    ) {
+      setMessage("Manual costs and additional charges cannot be negative.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await api.post("/api/jewellery/products", {
+        name: productName.trim(),
+        description: productDescription.trim(),
+        date: productionDate,
+        costing_mode: costingMode,
+        diamond_cost: costingMode === "manual" ? diamondCost || "0" : "0",
+        gold_cost: costingMode === "manual" ? goldCost || "0" : "0",
+        labour_cost: costingMode === "manual" ? labourCost || "0" : "0",
+        additional_charges: additionalCharges || "0",
+        materials: costingMode === "automatic" ? materials : [],
+      });
+
+      setProductName("");
+      setProductDescription("");
+      setDiamondCost("");
+      setGoldCost("");
+      setLabourCost("");
+      setAdditionalCharges("");
+      setMaterialLines([{ purchase_id: "", quantity_used: "" }]);
+      setMessage("Jewellery product and manufacturing cost sheet saved.");
+      await loadAll();
+    } catch (error) {
+      setMessage(
+        error instanceof ApiError
+          ? error.message
+          : "Could not create jewellery product.",
+      );
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function createProduct(event: React.FormEvent<HTMLFormElement>) {
+  async function recordSale(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const dUsed = numberValue(diamondUsed); const gUsed = numberValue(goldUsed); const lUsed = numberValue(labourUsed); const extras = numberValue(additionalCharges);
-    if (!productName.trim() || !productionDate || extras < 0) { setMessage("Enter a product name, production date and valid additional charges."); return; }
-    if (diamondPurchaseId && (!selectedDiamond || dUsed <= 0 || dUsed + products.reduce((t, p) => t + (p.diamondPurchaseId === selectedDiamond.id ? p.diamondCarats : 0), 0) > (selectedDiamond.carats ?? 0) + 1e-9)) { setMessage("Check the selected diamond purchase and carats used."); return; }
-    if (goldPurchaseId && (!selectedGold || gUsed <= 0 || gUsed + products.reduce((t, p) => t + (p.goldPurchaseId === selectedGold.id ? p.goldWeight : 0), 0) > (selectedGold.goldWeight ?? 0) + 1e-9)) { setMessage("Check the selected gold purchase and weight used."); return; }
-    if (labourPurchaseId && (!selectedLabour || lUsed <= 0 || lUsed + products.reduce((t, p) => t + (p.labourPurchaseId === selectedLabour.id ? p.labourWeight : 0), 0) > (selectedLabour.weight ?? 0) + 1e-9)) { setMessage("Check the selected labour record and weight used."); return; }
-    if (!diamondPurchaseId && !goldPurchaseId && !labourPurchaseId) { setMessage("Link at least one diamond, gold or labour purchase to this product."); return; }
-    const product: Product = {
-      id: Date.now(), name: productName.trim(), description: productDescription.trim(), date: productionDate,
-      diamondPurchaseId: diamondPurchaseId ? Number(diamondPurchaseId) : null, diamondCarats: dUsed,
-      goldPurchaseId: goldPurchaseId ? Number(goldPurchaseId) : null, goldWeight: gUsed,
-      labourPurchaseId: labourPurchaseId ? Number(labourPurchaseId) : null, labourWeight: lUsed,
-      additionalCharges: extras, diamondCost: diamondCostPreview, goldCost: goldCostPreview, labourCost: labourCostPreview,
-      totalCost: totalCostPreview, sold: false,
-    };
-    setProducts((current) => [product, ...current]);
-    setProductName(""); setProductDescription(""); setDiamondPurchaseId(""); setDiamondUsed(""); setGoldPurchaseId(""); setGoldUsed(""); setLabourPurchaseId(""); setLabourUsed(""); setAdditionalCharges("");
-    setMessage("Jewellery product and manufacturing cost sheet created.");
+    if (!saleProductId || !customer.trim() || Number(sellingPrice) <= 0 || !saleDate) {
+      setMessage("Select a product and enter customer, sale date and valid selling price.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await api.post("/api/jewellery/sales", {
+        product_id: saleProductId,
+        customer: customer.trim(),
+        selling_price: sellingPrice,
+        sale_date: saleDate,
+        due_date: saleDueDate || null,
+        payment_status: paymentStatus,
+      });
+
+      setSaleProductId("");
+      setCustomer("");
+      setSellingPrice("");
+      setSaleDueDate("");
+      setPaymentStatus("Pending");
+      setMessage("Jewellery sale recorded.");
+      await loadAll();
+    } catch (error) {
+      setMessage(
+        error instanceof ApiError ? error.message : "Could not record jewellery sale.",
+      );
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function recordSale(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const price = numberValue(sellingPrice);
-    if (!selectedSaleProduct || !customer.trim() || !saleDate || price <= 0) { setMessage("Select an unsold product and enter customer, sale date and valid selling price."); return; }
-    const sale: Sale = { id: Date.now(), productId: selectedSaleProduct.id, customer: customer.trim(), sellingPrice: price, saleDate, dueDate: saleDueDate || undefined, paymentStatus };
-    setSales((current) => [sale, ...current]);
-    setProducts((current) => current.map((product) => product.id === selectedSaleProduct.id ? { ...product, sold: true } : product));
-    setSaleProductId(""); setCustomer(""); setSellingPrice(""); setPaymentStatus("Pending");
-    setMessage("Jewellery sale recorded and linked to its production cost.");
-  }
+  const selectedSaleProduct = products.find(
+    (product) => product.id === saleProductId,
+  );
 
-  const tabs = [{ id: "purchases", label: "Purchases" }, { id: "production", label: "Product Costing" }, { id: "sales", label: "Sales" }] as const;
-
-  return <AppLayout>
-    <main className="mx-auto max-w-[1600px] space-y-6 p-7">
-      {!storageReady && <p className="text-xs text-[#8e988f]">Loading jewellery records...</p>}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div><p className="text-sm text-[#8e988f]">Business / Jewellery</p><h1 className="mt-1 text-2xl font-semibold">Jewellery Management</h1><p className="mt-1 text-sm text-[#788279]">Manage material purchases, manufacturing costs and finished-product sales.</p></div>
-        <span className="rounded-lg border border-[#303831] px-3 py-2 text-xs text-[#8e988f]">Phase 2 prototype</span>
-      </div>
-      {message && <div className="flex items-center justify-between rounded-lg border border-[#303831] bg-[#151a16] px-4 py-3 text-sm text-[#8bd4a8]"><span>{message}</span><button onClick={() => setMessage("")} aria-label="Dismiss message">×</button></div>}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[["Material Purchases", money(summary.purchaseValue)], ["Production Cost", money(summary.productionCost)], ["Jewellery Sales", money(summary.salesValue)], ["Sales Profit", money(summary.profit)]].map(([label, value]) => <div className={cardClass} key={label}><p className="text-xs text-[#939d94]">{label}</p><p className="mt-3 text-xl font-semibold tabular-nums">{value}</p></div>)}
-      </section>
-      <div className="flex flex-wrap gap-2 border-b border-[#252b26] pb-3">{tabs.map((item) => <button key={item.id} onClick={() => setTab(item.id)} className={`rounded-lg px-4 py-2 text-sm ${tab === item.id ? "bg-[#193b29] text-[#55d18f]" : "text-[#9ca59d] hover:bg-[#1a201b]"}`}>{item.label}</button>)}</div>
-
-      {tab === "purchases" && <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-        <form onSubmit={addPurchase} className={cardClass}>
-          <h2 className="text-base font-semibold">Record Material Purchase</h2>
-          <label className={`${mutedLabel} mt-4`}>Purchase Type<select className={inputClass} value={purchaseType} onChange={(e) => setPurchaseType(e.target.value as PurchaseType)}><option>Diamond</option><option>Gold</option><option>Labour</option></select></label>
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <label className={mutedLabel}>Purchase Date<input className={inputClass} type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} required /></label><label className={mutedLabel}>Due Date (optional)<input className={inputClass} type="date" value={purchaseDueDate} min={purchaseDate || undefined} onChange={(e) => setPurchaseDueDate(e.target.value)} /></label>
-            <label className={mutedLabel}>Supplier<input className={inputClass} value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Supplier name" required /></label>
-            {purchaseType === "Diamond" && <>
-              <label className={mutedLabel}>Number of Pieces<input className={inputClass} type="number" min="1" step="1" value={pieces} onChange={(e) => setPieces(e.target.value)} required /></label>
-              <label className={mutedLabel}>Carats<input className={inputClass} type="number" min="0.001" step="0.001" value={carats} onChange={(e) => setCarats(e.target.value)} required /></label>
-              <label className={mutedLabel}>Quality<input className={inputClass} value={diamondQuality} onChange={(e) => setDiamondQuality(e.target.value)} placeholder="e.g. VS / VVS" required /></label>
-              <label className={mutedLabel}>Rate (₹ / carat)<input className={inputClass} type="number" min="0.01" step="0.01" value={goldRate} onChange={(e) => setGoldRate(e.target.value)} required /></label>
-              <div className="sm:col-span-2 rounded-lg bg-[#0d100e] p-3"><p className="text-xs text-[#8e988f]">Total diamond value</p><p className="mt-1 font-semibold">{money(numberValue(carats) * numberValue(goldRate))}</p></div>
-            </>}
-            {purchaseType === "Gold" && <>
-              <label className={mutedLabel}>Gold Weight (grams)<input className={inputClass} type="number" min="0.001" step="0.001" value={goldWeight} onChange={(e) => setGoldWeight(e.target.value)} required /></label>
-              <label className={mutedLabel}>Gold Quality<input className={inputClass} value={goldQuality} onChange={(e) => setGoldQuality(e.target.value)} placeholder="e.g. 18K / 22K" required /></label>
-              <label className={mutedLabel}>Rate (₹ / gram)<input className={inputClass} type="number" min="0.01" step="0.01" value={goldRate} onChange={(e) => setGoldRate(e.target.value)} required /></label>
-              <div className="rounded-lg bg-[#0d100e] p-3"><p className="text-xs text-[#8e988f]">Total gold value</p><p className="mt-1 font-semibold">{money(numberValue(goldWeight) * numberValue(goldRate))}</p></div>
-            </>}
-            {purchaseType === "Labour" && <>
-              <label className={mutedLabel}>Labour Party<input className={inputClass} value={labourParty} onChange={(e) => setLabourParty(e.target.value)} placeholder="Labour party name" required /></label>
-              <label className={mutedLabel}>Weight<input className={inputClass} type="number" min="0.001" step="0.001" value={labourWeight} onChange={(e) => setLabourWeight(e.target.value)} required /></label>
-              <label className={mutedLabel}>Quality<input className={inputClass} value={labourQuality} onChange={(e) => setLabourQuality(e.target.value)} placeholder="Work / quality details" required /></label>
-              <label className={mutedLabel}>Labour Charges (₹ / weight unit)<input className={inputClass} type="number" min="0.01" step="0.01" value={labourRate} onChange={(e) => setLabourRate(e.target.value)} required /></label>
-              <div className="sm:col-span-2 rounded-lg bg-[#0d100e] p-3"><p className="text-xs text-[#8e988f]">Total labour amount</p><p className="mt-1 font-semibold">{money(numberValue(labourWeight) * numberValue(labourRate))}</p></div>
-            </>}
+  return (
+    <AppLayout>
+      <main className="mx-auto max-w-[1600px] space-y-6 p-7">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">
+              BUSINESS / JEWELLERY
+            </p>
+            <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">
+              Jewellery Management
+            </h1>
+            <p className="mt-1 text-sm text-[#879188]">
+              Track material purchases, production costing and finished-product sales.
+            </p>
           </div>
-          <button className={`${buttonClass} mt-5 w-full`} type="submit">Save {purchaseType} Purchase</button>
-        </form>
-        <section className={cardClass}><div className="flex items-center justify-between gap-3"><div><h2 className="text-base font-semibold">Purchase Register</h2><p className="mt-1 text-xs text-[#7e887f]">Diamond, gold and labour material records.</p></div><span className="text-xs text-[#8e988f]">{purchases.length} records</span></div>
-          <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead className="text-xs text-[#7e887f]"><tr className="border-b border-[#252b26]"><th className="px-3 py-3">Type</th><th className="px-3 py-3">Date</th><th className="px-3 py-3">Supplier / Party</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Total</th></tr></thead><tbody>{purchases.map((item) => <tr key={item.id} className="border-b border-[#252b26]"><td className="px-3 py-3">{item.type}</td><td className="px-3 py-3">{item.date}</td><td className="px-3 py-3">{item.type === "Labour" ? item.labourParty : item.supplier}</td><td className="px-3 py-3">{item.type === "Diamond" ? `${item.pieces} pcs · ${item.carats} ct` : item.type === "Gold" ? `${item.goldWeight} g · ${item.goldQuality}` : `${item.weight} · ${item.quality}`}</td><td className="px-3 py-3 font-medium">{money(item.total)}</td></tr>)}{purchases.length === 0 && <tr><td colSpan={5} className="py-10 text-center text-sm text-[#788279]">No purchases recorded yet.</td></tr>}</tbody></table></div>
+          <span className="text-xs text-[#879188]">
+            {loading ? "Loading records..." : `${purchases.length} purchases · ${products.length} products · ${sales.length} sales`}
+          </span>
+        </header>
+
+        {message && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-[#304234] bg-[#131b15] px-4 py-3 text-sm text-[#b9e6c9]">
+            <span>{message}</span>
+            <button
+              type="button"
+              onClick={() => setMessage("")}
+              className="text-[#aab3aa] hover:text-white"
+              aria-label="Dismiss message"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            ["Material Purchases", money(summary.purchaseValue)],
+            ["Production Cost", money(summary.productionCost)],
+            ["Jewellery Sales", money(summary.salesValue)],
+            ["Sales Profit", money(summary.profit)],
+          ].map(([label, value]) => (
+            <div className={cardClass} key={label}>
+              <p className="text-xs text-[#939d94]">{label}</p>
+              <p className="mt-3 text-xl font-semibold tabular-nums text-[#f0f2ee]">
+                {value}
+              </p>
+            </div>
+          ))}
         </section>
-      </section>}
 
-      {tab === "production" && <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-        <form onSubmit={createProduct} className={cardClass}><h2 className="text-base font-semibold">Create Jewellery Cost Sheet</h2><p className="mt-1 text-xs text-[#7e887f]">Link source purchases and enter the quantity consumed by this product.</p>
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2"><label className={mutedLabel}>Product Name<input className={inputClass} value={productName} onChange={(e) => setProductName(e.target.value)} placeholder="e.g. Diamond ring" required /></label><label className={mutedLabel}>Production Date<input className={inputClass} type="date" value={productionDate} onChange={(e) => setProductionDate(e.target.value)} required /></label><label className={`${mutedLabel} sm:col-span-2`}>Product Details<input className={inputClass} value={productDescription} onChange={(e) => setProductDescription(e.target.value)} placeholder="Design, model or other details" /></label></div>
-          <div className="mt-5 space-y-4 border-t border-[#252b26] pt-5"><h3 className="text-sm font-semibold">Diamond Cost</h3><label className={mutedLabel}>Diamond Purchase<select className={inputClass} value={diamondPurchaseId} onChange={(e) => setDiamondPurchaseId(e.target.value)}><option value="">No diamond used</option>{diamondPurchases.map((item) => <option key={item.id} value={item.id}>{item.supplier} · {item.diamondQuality} · {item.carats} ct · {money(item.total)}</option>)}</select></label>{diamondPurchaseId && <label className={mutedLabel}>Carats Used<input className={inputClass} type="number" min="0.001" step="0.001" max={selectedDiamond?.carats} value={diamondUsed} onChange={(e) => setDiamondUsed(e.target.value)} /></label>}<div className="text-sm text-[#aab3aa]">Diamond cost: <strong className="text-white">{money(diamondCostPreview)}</strong></div></div>
-          <div className="mt-5 space-y-4 border-t border-[#252b26] pt-5"><h3 className="text-sm font-semibold">Gold Cost</h3><label className={mutedLabel}>Gold Purchase<select className={inputClass} value={goldPurchaseId} onChange={(e) => setGoldPurchaseId(e.target.value)}><option value="">No gold used</option>{goldPurchases.map((item) => <option key={item.id} value={item.id}>{item.supplier} · {item.goldQuality} · {item.goldWeight} g · {money(item.total)}</option>)}</select></label>{goldPurchaseId && <label className={mutedLabel}>Gold Weight Used (grams)<input className={inputClass} type="number" min="0.001" step="0.001" max={selectedGold?.goldWeight} value={goldUsed} onChange={(e) => setGoldUsed(e.target.value)} /></label>}<div className="text-sm text-[#aab3aa]">Gold cost: <strong className="text-white">{money(goldCostPreview)}</strong></div></div>
-          <div className="mt-5 space-y-4 border-t border-[#252b26] pt-5"><h3 className="text-sm font-semibold">Labour Cost</h3><label className={mutedLabel}>Labour Record<select className={inputClass} value={labourPurchaseId} onChange={(e) => setLabourPurchaseId(e.target.value)}><option value="">No labour record</option>{labourPurchases.map((item) => <option key={item.id} value={item.id}>{item.labourParty} · {item.weight} · {money(item.total)}</option>)}</select></label>{labourPurchaseId && <label className={mutedLabel}>Weight Used<input className={inputClass} type="number" min="0.001" step="0.001" max={selectedLabour?.weight} value={labourUsed} onChange={(e) => setLabourUsed(e.target.value)} /></label>}<div className="text-sm text-[#aab3aa]">Labour cost: <strong className="text-white">{money(labourCostPreview)}</strong></div></div>
-          <label className={`${mutedLabel} mt-5`}>Additional Charges (₹)<input className={inputClass} type="number" min="0" step="0.01" value={additionalCharges} onChange={(e) => setAdditionalCharges(e.target.value)} placeholder="Making extras, setting, etc." /></label>
-          <div className="mt-5 rounded-lg border border-[#31523c] bg-[#102017] p-4"><p className="text-xs text-[#8e988f]">Total Manufacturing Cost</p><p className="mt-1 text-2xl font-semibold text-[#8bd4a8]">{money(totalCostPreview)}</p><p className="mt-2 text-xs text-[#8e988f]">Diamond + Gold + Labour + Additional charges</p></div>
-          <button className={`${buttonClass} mt-5 w-full`} type="submit">Save Product Cost Sheet</button>
-        </form>
-        <section className={cardClass}><h2 className="text-base font-semibold">Jewellery Products</h2><p className="mt-1 text-xs text-[#7e887f]">Manufacturing costs linked to their source purchases.</p><div className="mt-4 space-y-3">{products.map((product) => <div key={product.id} className="rounded-lg border border-[#252b26] bg-[#0d100e] p-4"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-medium">{product.name}</p><p className="mt-1 text-xs text-[#788279]">{product.date} · {product.description || "No additional details"}</p></div><span className={`rounded-md px-2 py-1 text-xs ${product.sold ? "bg-[#292d28] text-[#aab3aa]" : "bg-[#193b29] text-[#8bd4a8]"}`}>{product.sold ? "Sold" : "Available"}</span></div><div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4"><div><p className="text-[#788279]">Diamond</p><p className="mt-1">{money(product.diamondCost)}</p></div><div><p className="text-[#788279]">Gold</p><p className="mt-1">{money(product.goldCost)}</p></div><div><p className="text-[#788279]">Labour</p><p className="mt-1">{money(product.labourCost)}</p></div><div><p className="text-[#788279]">Additional</p><p className="mt-1">{money(product.additionalCharges)}</p></div></div><div className="mt-3 border-t border-[#252b26] pt-3 text-sm">Total manufacturing cost: <strong className="text-[#8bd4a8]">{money(product.totalCost)}</strong></div></div>)}{products.length === 0 && <p className="py-10 text-center text-sm text-[#788279]">No jewellery products created yet.</p>}</div></section>
-      </section>}
+        <nav className="flex flex-wrap gap-2 border-b border-[#252b26] pb-3">
+          {([
+            ["purchases", "Purchases"],
+            ["production", "Product Costing"],
+            ["sales", "Sales"],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setTab(value)}
+              className={`rounded-lg px-4 py-2 text-sm transition ${
+                tab === value
+                  ? "bg-[#193b29] text-[#55d18f]"
+                  : "text-[#9ca59d] hover:bg-[#1a201b]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
 
-      {tab === "sales" && <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
-        <form onSubmit={recordSale} className={cardClass}><h2 className="text-base font-semibold">Record Jewellery Sale</h2><label className={`${mutedLabel} mt-4`}>Finished Product<select className={inputClass} value={saleProductId} onChange={(e) => setSaleProductId(e.target.value)} required><option value="">Select an available product</option>{availableProducts.map((product) => <option key={product.id} value={product.id}>{product.name} · Cost {money(product.totalCost)}</option>)}</select></label><label className={`${mutedLabel} mt-4`}>Customer<input className={inputClass} value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Customer name" required /></label><div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2"><label className={mutedLabel}>Selling Price (₹)<input className={inputClass} type="number" min="0.01" step="0.01" value={sellingPrice} onChange={(e) => setSellingPrice(e.target.value)} required /></label><label className={mutedLabel}>Sale Date<input className={inputClass} type="date" value={saleDate} onChange={(e) => setSaleDate(e.target.value)} required /></label><label className={mutedLabel}>Due Date (optional)<input className={inputClass} type="date" value={saleDueDate} min={saleDate || undefined} onChange={(e) => setSaleDueDate(e.target.value)} /></label><label className={`${mutedLabel} sm:col-span-2`}>Payment Status<select className={inputClass} value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}><option>Pending</option><option>Partially Paid</option><option>Paid</option></select></label></div>{selectedSaleProduct && <div className="mt-5 rounded-lg border border-[#31523c] bg-[#102017] p-4"><div className="flex justify-between text-sm"><span className="text-[#aab3aa]">Production cost</span><strong>{money(selectedSaleProduct.totalCost)}</strong></div><div className="mt-2 flex justify-between text-sm"><span className="text-[#aab3aa]">Estimated profit</span><strong className={numberValue(sellingPrice) - selectedSaleProduct.totalCost >= 0 ? "text-[#8bd4a8]" : "text-[#e5a0a0]"}>{money(numberValue(sellingPrice) - selectedSaleProduct.totalCost)}</strong></div></div>}<button className={`${buttonClass} mt-5 w-full`} type="submit" disabled={!availableProducts.length}>Save Jewellery Sale</button></form>
-        <section className={cardClass}><h2 className="text-base font-semibold">Jewellery Sales Register</h2><p className="mt-1 text-xs text-[#7e887f]">Each sale is linked to its product and manufacturing cost.</p><div className="mt-4 overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className="text-xs text-[#7e887f]"><tr className="border-b border-[#252b26]"><th className="px-3 py-3">Date</th><th className="px-3 py-3">Product</th><th className="px-3 py-3">Customer</th><th className="px-3 py-3">Cost</th><th className="px-3 py-3">Sale</th><th className="px-3 py-3">Profit</th><th className="px-3 py-3">Payment</th></tr></thead><tbody>{sales.map((sale) => { const product = products.find((item) => item.id === sale.productId); const cost = product?.totalCost ?? 0; return <tr key={sale.id} className="border-b border-[#252b26]"><td className="px-3 py-3">{sale.saleDate}</td><td className="px-3 py-3">{product?.name ?? "Product unavailable"}</td><td className="px-3 py-3">{sale.customer}</td><td className="px-3 py-3">{money(cost)}</td><td className="px-3 py-3">{money(sale.sellingPrice)}</td><td className={`px-3 py-3 font-medium ${sale.sellingPrice - cost >= 0 ? "text-[#8bd4a8]" : "text-[#e5a0a0]"}`}>{money(sale.sellingPrice - cost)}</td><td className="px-3 py-3">{sale.paymentStatus}</td></tr>; })}{sales.length === 0 && <tr><td colSpan={7} className="py-10 text-center text-sm text-[#788279]">No jewellery sales recorded yet.</td></tr>}</tbody></table></div></section>
-      </section>}
-      <p className="text-xs text-[#687169]">Jewellery purchase, costing and sale records are stored in this browser for the Phase 2 prototype. Inventory allocation, accounting entries and multi-device sync are deferred to later phases.</p>
-    </main>
-  </AppLayout>;
+        {tab === "purchases" && (
+          <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+            <form onSubmit={addPurchase} className={`${cardClass} space-y-4`}>
+              <h2 className="text-base font-semibold text-[#f0f2ee]">
+                Record Material Purchase
+              </h2>
+              <label className={labelClass}>
+                Purchase Type
+                <select
+                  className={inputClass}
+                  value={purchaseType}
+                  onChange={(event) => setPurchaseType(event.target.value as PurchaseType)}
+                >
+                  <option value="Diamond">Diamond</option>
+                  <option value="Gold">Gold</option>
+                  <option value="Labour">Labour</option>
+                </select>
+              </label>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <label className={labelClass}>
+                  Purchase Date
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={purchaseDate}
+                    onChange={(event) => setPurchaseDate(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className={labelClass}>
+                  Due Date (optional)
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={purchaseDueDate}
+                    min={purchaseDate || undefined}
+                    onChange={(event) => setPurchaseDueDate(event.target.value)}
+                  />
+                </label>
+              </div>
+
+              <label className={labelClass}>
+                Supplier / Party
+                <input
+                  className={inputClass}
+                  value={supplier}
+                  onChange={(event) => setSupplier(event.target.value)}
+                  placeholder="Supplier or karigar name"
+                  required
+                />
+              </label>
+
+              {purchaseType === "Diamond" && (
+                <label className={labelClass}>
+                  Number of Pieces
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={pieces}
+                    onChange={(event) => setPieces(event.target.value)}
+                    required
+                  />
+                </label>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <label className={labelClass}>
+                  {purchaseType === "Diamond" ? "Carats" : purchaseType === "Gold" ? "Weight (grams)" : "Weight / Quantity"}
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="0.001"
+                    step="0.001"
+                    value={purchaseQuantity}
+                    onChange={(event) => setPurchaseQuantity(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className={labelClass}>
+                  {purchaseType === "Diamond" ? "Rate per Carat (₹)" : purchaseType === "Gold" ? "Rate per Gram (₹)" : "Labour Rate (₹ per unit)"}
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={purchaseRate}
+                    onChange={(event) => setPurchaseRate(event.target.value)}
+                    required
+                  />
+                </label>
+              </div>
+
+              <label className={labelClass}>
+                Quality / Details
+                <input
+                  className={inputClass}
+                  value={quality}
+                  onChange={(event) => setQuality(event.target.value)}
+                  placeholder={purchaseType === "Diamond" ? "e.g. VS / VVS" : purchaseType === "Gold" ? "e.g. 18K / 22K" : "Work details"}
+                />
+              </label>
+
+              <div className="rounded-lg bg-[#0d100e] p-3">
+                <p className="text-xs text-[#879188]">Purchase Value</p>
+                <p className="mt-1 text-lg font-semibold text-[#8bd4a8]">
+                  {money(numberValue(purchaseQuantity) * numberValue(purchaseRate))}
+                </p>
+              </div>
+
+              <button className={`${buttonClass} w-full`} type="submit" disabled={saving}>
+                {saving ? "Saving..." : "Save Purchase"}
+              </button>
+            </form>
+
+            <section className={cardClass}>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-[#f0f2ee]">
+                    Purchase Register
+                  </h2>
+                  <p className="mt-1 text-xs text-[#7e887f]">
+                    Material quantities and rates used for production costing.
+                  </p>
+                </div>
+                <span className="text-xs text-[#8e988f]">{purchases.length} records</span>
+              </div>
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[680px] text-left text-sm">
+                  <thead className="text-xs text-[#7e887f]">
+                    <tr className="border-b border-[#252b26]">
+                      <th className="px-3 py-3">Type / Date</th>
+                      <th className="px-3 py-3">Supplier</th>
+                      <th className="px-3 py-3">Quantity</th>
+                      <th className="px-3 py-3">Rate</th>
+                      <th className="px-3 py-3">Remaining</th>
+                      <th className="px-3 py-3">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {purchases.map((purchase) => (
+                      <tr key={purchase.id} className="border-b border-[#252b26]">
+                        <td className="px-3 py-3">
+                          <p className="font-medium text-[#e8ece8]">{purchase.purchase_type}</p>
+                          <p className="mt-1 text-xs text-[#788279]">{purchase.date}</p>
+                        </td>
+                        <td className="px-3 py-3">{purchase.supplier}</td>
+                        <td className="px-3 py-3 tabular-nums">{numberValue(purchase.quantity).toFixed(3)}</td>
+                        <td className="px-3 py-3 tabular-nums">{money(purchase.rate)}</td>
+                        <td className="px-3 py-3 tabular-nums">{remainingForPurchase(purchase).toFixed(3)}</td>
+                        <td className="px-3 py-3 font-medium">{money(purchase.total)}</td>
+                      </tr>
+                    ))}
+                    {purchases.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-sm text-[#788279]">
+                          No purchases recorded yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </section>
+        )}
+
+        {tab === "production" && (
+          <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+            <form onSubmit={createProduct} className={`${cardClass} space-y-4`}>
+              <div>
+                <h2 className="text-base font-semibold text-[#f0f2ee]">
+                  Create Jewellery Cost Sheet
+                </h2>
+                <p className="mt-1 text-xs text-[#7e887f]">
+                  Choose automatic purchase-linked costing or enter costs manually.
+                </p>
+              </div>
+
+              <label className={labelClass}>
+                Product Name
+                <input
+                  className={inputClass}
+                  value={productName}
+                  onChange={(event) => setProductName(event.target.value)}
+                  placeholder="e.g. Diamond ring"
+                  required
+                />
+              </label>
+              <label className={labelClass}>
+                Product Details
+                <input
+                  className={inputClass}
+                  value={productDescription}
+                  onChange={(event) => setProductDescription(event.target.value)}
+                  placeholder="Design, model or other details"
+                />
+              </label>
+              <label className={labelClass}>
+                Production Date
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={productionDate}
+                  onChange={(event) => setProductionDate(event.target.value)}
+                  required
+                />
+              </label>
+
+              <div>
+                <p className={labelClass}>Costing Method</p>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCostingMode("automatic")}
+                    className={`rounded-lg border px-3 py-3 text-sm ${
+                      costingMode === "automatic"
+                        ? "border-[#397c55] bg-[#193b29] text-[#8bd4a8]"
+                        : "border-[#303831] text-[#aab3aa]"
+                    }`}
+                  >
+                    Automatic
+                    <span className="mt-1 block text-[11px] opacity-75">Link material purchases</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCostingMode("manual")}
+                    className={`rounded-lg border px-3 py-3 text-sm ${
+                      costingMode === "manual"
+                        ? "border-[#397c55] bg-[#193b29] text-[#8bd4a8]"
+                        : "border-[#303831] text-[#aab3aa]"
+                    }`}
+                  >
+                    Manual
+                    <span className="mt-1 block text-[11px] opacity-75">Enter costs yourself</span>
+                  </button>
+                </div>
+              </div>
+
+              {costingMode === "automatic" ? (
+                <div className="space-y-3 rounded-lg border border-[#29372d] bg-[#0d100e] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#e8ece8]">Material Usage</h3>
+                      <p className="mt-1 text-xs text-[#879188]">
+                        You can select multiple purchases, including multiple purchases of the same material.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addMaterialLine}
+                      className="rounded-lg border border-[#397c55] px-3 py-2 text-xs text-[#8bd4a8]"
+                    >
+                      + Add Material
+                    </button>
+                  </div>
+
+                  {materialLines.map((line, index) => {
+                    const selectedPurchase = purchases.find(
+                      (purchase) => purchase.id === line.purchase_id,
+                    );
+                    const remaining = selectedPurchase
+                      ? remainingForPurchase(selectedPurchase)
+                      : 0;
+                    const lineCost =
+                      numberValue(line.quantity_used) *
+                      numberValue(selectedPurchase?.rate);
+                    return (
+                      <div key={index} className="rounded-lg border border-[#252b26] p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-medium text-[#aab3aa]">
+                            Material {index + 1}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => removeMaterialLine(index)}
+                            className="text-xs text-[#c88f8f] hover:text-[#f0aaaa]"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                        <label className={`${labelClass} mt-2`}>
+                          Select Purchase
+                          <select
+                            className={inputClass}
+                            value={line.purchase_id}
+                            onChange={(event) =>
+                              updateMaterialLine(index, "purchase_id", event.target.value)
+                            }
+                          >
+                            <option value="">Choose a purchase...</option>
+                            {purchases.map((purchase) => {
+                              const alreadySelected = materialLines.some(
+                                (otherLine, otherIndex) =>
+                                  otherIndex !== index &&
+                                  otherLine.purchase_id === purchase.id,
+                              );
+                              return (
+                                <option
+                                  key={purchase.id}
+                                  value={purchase.id}
+                                  disabled={alreadySelected || remainingForPurchase(purchase) <= 0}
+                                >
+                                  {purchase.purchase_type} · {purchase.supplier} · {purchase.quality || "No quality"} · Remaining {remainingForPurchase(purchase).toFixed(3)} · {money(purchase.rate)}/unit
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                        {selectedPurchase && (
+                          <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <p className="text-[#788279]">Available quantity</p>
+                              <p className="mt-1 text-[#e8ece8]">{remaining.toFixed(3)}</p>
+                            </div>
+                            <div>
+                              <p className="text-[#788279]">Purchase rate</p>
+                              <p className="mt-1 text-[#e8ece8]">{money(selectedPurchase.rate)}</p>
+                            </div>
+                          </div>
+                        )}
+                        <label className={`${labelClass} mt-3`}>
+                          Quantity Used
+                          <input
+                            className={inputClass}
+                            type="number"
+                            min="0.001"
+                            step="0.001"
+                            max={remaining}
+                            value={line.quantity_used}
+                            onChange={(event) =>
+                              updateMaterialLine(index, "quantity_used", event.target.value)
+                            }
+                            placeholder="Enter quantity used"
+                          />
+                        </label>
+                        <p className="mt-2 text-right text-xs text-[#8bd4a8]">
+                          Calculated cost: {money(lineCost)}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className={labelClass}>
+                    Diamond Cost (₹)
+                    <input
+                      className={inputClass}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={diamondCost}
+                      onChange={(event) => setDiamondCost(event.target.value)}
+                    />
+                  </label>
+                  <label className={labelClass}>
+                    Gold Cost (₹)
+                    <input
+                      className={inputClass}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={goldCost}
+                      onChange={(event) => setGoldCost(event.target.value)}
+                    />
+                  </label>
+                  <label className={labelClass}>
+                    Labour Cost (₹)
+                    <input
+                      className={inputClass}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={labourCost}
+                      onChange={(event) => setLabourCost(event.target.value)}
+                    />
+                  </label>
+                </div>
+              )}
+
+              <label className={labelClass}>
+                Additional Charges (₹)
+                <input
+                  className={inputClass}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={additionalCharges}
+                  onChange={(event) => setAdditionalCharges(event.target.value)}
+                  placeholder="Making, setting or other charges"
+                />
+              </label>
+
+              <div className="rounded-lg border border-[#31523c] bg-[#102017] p-4">
+                <p className="text-xs text-[#8e988f]">Total Manufacturing Cost Preview</p>
+                <p className="mt-1 text-2xl font-semibold text-[#8bd4a8]">
+                  {money(totalCostPreview)}
+                </p>
+                <p className="mt-2 text-xs text-[#8e988f]">
+                  {costingMode === "automatic"
+                    ? "Purchase-linked material costs + additional charges"
+                    : "Diamond + Gold + Labour + additional charges"}
+                </p>
+              </div>
+
+              <button className={`${buttonClass} w-full`} type="submit" disabled={saving}>
+                {saving ? "Saving..." : "Save Product Cost Sheet"}
+              </button>
+            </form>
+
+            <section className={cardClass}>
+              <h2 className="text-base font-semibold text-[#f0f2ee]">Jewellery Products</h2>
+              <p className="mt-1 text-xs text-[#7e887f]">
+                Saved production costs and product availability.
+              </p>
+              <div className="mt-4 space-y-3">
+                {products.map((product) => (
+                  <div key={product.id} className="rounded-lg border border-[#252b26] bg-[#0d100e] p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="font-medium text-[#e8ece8]">{product.name}</p>
+                        <p className="mt-1 text-xs text-[#788279]">
+                          {product.date} · {product.description || "No additional details"}
+                        </p>
+                      </div>
+                      <span className={`rounded-md px-2 py-1 text-xs ${
+                        product.sold
+                          ? "bg-[#292d28] text-[#aab3aa]"
+                          : "bg-[#193b29] text-[#8bd4a8]"
+                      }`}>
+                        {product.sold ? "Sold" : "Available"}
+                      </span>
+                    </div>
+                    <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                      <div>
+                        <p className="text-[#788279]">Diamond</p>
+                        <p className="mt-1">{money(product.diamond_cost)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[#788279]">Gold</p>
+                        <p className="mt-1">{money(product.gold_cost)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[#788279]">Labour</p>
+                        <p className="mt-1">{money(product.labour_cost)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[#788279]">Additional</p>
+                        <p className="mt-1">{money(product.additional_charges)}</p>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between border-t border-[#252b26] pt-3 text-sm">
+                      <span className="text-[#aab3aa]">
+                        {product.costing_mode === "automatic" ? "Automatic costing" : "Manual costing"}
+                      </span>
+                      <strong className="text-[#8bd4a8]">{money(product.total_cost)}</strong>
+                    </div>
+                  </div>
+                ))}
+                {products.length === 0 && (
+                  <p className="py-10 text-center text-sm text-[#788279]">
+                    No jewellery products created yet.
+                  </p>
+                )}
+              </div>
+            </section>
+          </section>
+        )}
+
+        {tab === "sales" && (
+          <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+            <form onSubmit={recordSale} className={`${cardClass} space-y-4`}>
+              <h2 className="text-base font-semibold text-[#f0f2ee]">Record Jewellery Sale</h2>
+              <label className={labelClass}>
+                Finished Product
+                <select
+                  className={inputClass}
+                  value={saleProductId}
+                  onChange={(event) => setSaleProductId(event.target.value)}
+                  required
+                >
+                  <option value="">Select an available product</option>
+                  {availableProducts.map((product) => (
+                    <option key={product.id} value={product.id}>
+                      {product.name} · Cost {money(product.total_cost)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={labelClass}>
+                Customer
+                <input
+                  className={inputClass}
+                  value={customer}
+                  onChange={(event) => setCustomer(event.target.value)}
+                  placeholder="Customer name"
+                  required
+                />
+              </label>
+              <label className={labelClass}>
+                Selling Price (₹)
+                <input
+                  className={inputClass}
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={sellingPrice}
+                  onChange={(event) => setSellingPrice(event.target.value)}
+                  required
+                />
+              </label>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <label className={labelClass}>
+                  Sale Date
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={saleDate}
+                    onChange={(event) => setSaleDate(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className={labelClass}>
+                  Due Date (optional)
+                  <input
+                    className={inputClass}
+                    type="date"
+                    value={saleDueDate}
+                    min={saleDate || undefined}
+                    onChange={(event) => setSaleDueDate(event.target.value)}
+                  />
+                </label>
+              </div>
+              <label className={labelClass}>
+                Payment Status
+                <select
+                  className={inputClass}
+                  value={paymentStatus}
+                  onChange={(event) => setPaymentStatus(event.target.value as PaymentStatus)}
+                >
+                  <option value="Pending">Pending</option>
+                  <option value="Partially Paid">Partially Paid</option>
+                  <option value="Paid">Paid</option>
+                </select>
+              </label>
+
+              {selectedSaleProduct && (
+                <div className="rounded-lg border border-[#31523c] bg-[#102017] p-4">
+                  <div className="flex justify-between gap-3 text-sm">
+                    <span className="text-[#aab3aa]">Production Cost</span>
+                    <strong>{money(selectedSaleProduct.total_cost)}</strong>
+                  </div>
+                  <div className="mt-2 flex justify-between gap-3 text-sm">
+                    <span className="text-[#aab3aa]">Estimated Profit</span>
+                    <strong className={
+                      Number(sellingPrice) - numberValue(selectedSaleProduct.total_cost) >= 0
+                        ? "text-[#8bd4a8]"
+                        : "text-[#e5a0a0]"
+                    }>
+                      {money(Number(sellingPrice) - numberValue(selectedSaleProduct.total_cost))}
+                    </strong>
+                  </div>
+                </div>
+              )}
+
+              <button
+                className={`${buttonClass} w-full`}
+                type="submit"
+                disabled={saving || availableProducts.length === 0}
+              >
+                {saving ? "Saving..." : "Save Jewellery Sale"}
+              </button>
+            </form>
+
+            <section className={cardClass}>
+              <h2 className="text-base font-semibold text-[#f0f2ee]">Jewellery Sales Register</h2>
+              <p className="mt-1 text-xs text-[#7e887f]">
+                Each sale is linked to its product and manufacturing cost.
+              </p>
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-sm">
+                  <thead className="text-xs text-[#7e887f]">
+                    <tr className="border-b border-[#252b26]">
+                      <th className="px-3 py-3">Date</th>
+                      <th className="px-3 py-3">Product</th>
+                      <th className="px-3 py-3">Customer</th>
+                      <th className="px-3 py-3">Cost</th>
+                      <th className="px-3 py-3">Sale</th>
+                      <th className="px-3 py-3">Profit</th>
+                      <th className="px-3 py-3">Payment</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sales.map((sale) => {
+                      const product = products.find((item) => item.id === sale.product_id);
+                      const cost = numberValue(product?.total_cost);
+                      const profit = numberValue(sale.selling_price) - cost;
+                      return (
+                        <tr key={sale.id} className="border-b border-[#252b26]">
+                          <td className="px-3 py-3">{sale.sale_date}</td>
+                          <td className="px-3 py-3">{product?.name ?? "Product unavailable"}</td>
+                          <td className="px-3 py-3">{sale.customer}</td>
+                          <td className="px-3 py-3">{money(cost)}</td>
+                          <td className="px-3 py-3">{money(sale.selling_price)}</td>
+                          <td className={`px-3 py-3 font-medium ${profit >= 0 ? "text-[#8bd4a8]" : "text-[#e5a0a0]"}`}>
+                            {money(profit)}
+                          </td>
+                          <td className="px-3 py-3">{sale.payment_status}</td>
+                        </tr>
+                      );
+                    })}
+                    {sales.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-sm text-[#788279]">
+                          No jewellery sales recorded yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </section>
+        )}
+      </main>
+    </AppLayout>
+  );
 }

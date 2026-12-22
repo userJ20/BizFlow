@@ -7,6 +7,23 @@ import { useEffect, useState } from "react";
 
 import { getCurrentOwner, logoutOwner } from "@/app/auth/session";
 import type { Owner } from "@/app/auth/types";
+import {
+  listQueuedTransactions,
+  syncPendingTransactions,
+} from "@/lib/offlineQueue";
+
+const mobileNav = [
+  ["Trading", "/trading", "◇"],
+  ["Brokerage", "/brokerage", "▤"],
+  ["Jewellery", "/jewellery", "◈"],
+  ["Profits", "/other-profits", "₹"],
+] as const;
+
+const mobileMoreNav = [
+  ["Payments", "/payments"],
+  ["Customers", "/customers"],
+  ["Suppliers", "/suppliers"],
+] as const;
 
 const navigation = [
   {
@@ -33,6 +50,7 @@ const navigation = [
       ["Payments", "/payments"],
       ["Cash Book", "/cash-book"],
       ["Bank Book", "/bank-book"],
+      ["Payments", "/payments"],
       ["Ledgers", "/ledgers"],
       ["Financial Reports", "/reports"],
     ],
@@ -60,6 +78,38 @@ export default function AppLayout({
   const [owner, setOwner] = useState<Owner | null>(null);
   const [loading, setLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    const refreshQueue = () => {
+      listQueuedTransactions()
+        .then((items) =>
+          setPendingCount(
+            items.filter((item) => item.status !== "SYNCED").length,
+          ),
+        )
+        .catch(() => {});
+    };
+
+    const handleOnline = () => {
+      syncPendingTransactions()
+        .then(refreshQueue)
+        .catch(() => {});
+    };
+
+    refreshQueue();
+
+    window.addEventListener("online", handleOnline);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -128,8 +178,9 @@ export default function AppLayout({
 
   return (
     <div className="min-h-screen bg-[#0b0d0c] text-[#f0f2ee]">
+      {/* Desktop Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-30 flex flex-col border-r border-[#252b26] bg-[#101310] transition-all ${
+        className={`fixed inset-y-0 left-0 z-30 hidden flex-col border-r border-[#252b26] bg-[#101310] transition-all md:flex ${
           collapsed ? "w-[76px]" : "w-[250px]"
         }`}
       >
@@ -209,14 +260,17 @@ export default function AppLayout({
         </div>
       </aside>
 
+      {/* Main Content */}
       <main
-        className={`min-h-screen transition-all ${
-          collapsed ? "ml-[76px]" : "ml-[250px]"
+        className={`min-h-screen pb-20 transition-all md:pb-0 ${
+          collapsed ? "md:ml-[76px]" : "md:ml-[250px]"
         }`}
       >
+        {/* Header */}
         <header className="sticky top-0 z-20 flex h-[76px] items-center justify-between border-b border-[#252b26] bg-[#0d100e]/95 px-7 backdrop-blur">
           <div className="flex items-center gap-4">
             <button
+              type="button"
               onClick={() => setCollapsed((value) => !value)}
               aria-label="Toggle sidebar"
               className="text-xl text-[#9ca59d] hover:text-white"
@@ -233,6 +287,12 @@ export default function AppLayout({
           </div>
 
           <div className="flex items-center gap-3">
+            {pendingCount > 0 && (
+              <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
+                {pendingCount} pending sync
+              </span>
+            )}
+
             <span className="hidden text-xs text-[#7fc99b] sm:block">
               ◉ Server online
             </span>
@@ -263,6 +323,81 @@ export default function AppLayout({
 
         {children}
       </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-[#252b26] bg-[#101310] px-1 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] md:hidden">
+        <div className="flex items-center justify-around">
+          {mobileNav.map(([label, href, symbol]) => {
+            const active = pathname === href;
+
+            return (
+              <Link
+                key={href}
+                href={href}
+                onClick={() => setMobileMoreOpen(false)}
+                aria-current={active ? "page" : undefined}
+                className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg px-1 py-1.5 text-[10px] font-medium ${
+                  active
+                    ? "text-[#55d18f]"
+                    : "text-[#9ca59d]"
+                }`}
+              >
+                <span className="text-lg leading-5">{symbol}</span>
+                {label}
+              </Link>
+            );
+          })}
+
+          <button
+            type="button"
+            aria-expanded={mobileMoreOpen}
+            aria-label="More navigation options"
+            onClick={() => setMobileMoreOpen((value) => !value)}
+            className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg px-1 py-1.5 text-[10px] font-medium ${
+              mobileMoreOpen ||
+              mobileMoreNav.some(([, href]) => pathname === href)
+                ? "text-[#55d18f]"
+                : "text-[#9ca59d]"
+            }`}
+          >
+            <span className="text-lg leading-5">☰</span>
+            More
+          </button>
+        </div>
+
+        {/* More Menu */}
+        {mobileMoreOpen && (
+          <>
+            <button
+              type="button"
+              aria-label="Close navigation menu"
+              onClick={() => setMobileMoreOpen(false)}
+              className="fixed inset-0 bottom-16 z-[-1] cursor-default"
+            />
+
+            <div className="absolute bottom-full right-3 mb-2 w-48 overflow-hidden rounded-xl border border-[#303830] bg-[#151a16] p-2 shadow-2xl">
+              <p className="px-3 pb-2 pt-1 text-[10px] font-semibold tracking-wider text-[#778078]">
+                WORKSPACE
+              </p>
+
+              {mobileMoreNav.map(([label, href]) => (
+                <Link
+                  key={href}
+                  href={href}
+                  onClick={() => setMobileMoreOpen(false)}
+                  className={`block rounded-lg px-4 py-3 text-sm ${
+                    pathname === href
+                      ? "bg-[#193b29] text-[#55d18f]"
+                      : "text-[#d0d7d0] hover:bg-[#202720]"
+                  }`}
+                >
+                  {label}
+                </Link>
+              ))}
+            </div>
+          </>
+        )}
+      </nav>
     </div>
   );
 }

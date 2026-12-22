@@ -65,8 +65,10 @@ async def google_callback(
         request.session.clear()
         request.session["owner_id"] = str(owner.id)
 
+        # Redirect to frontend route that selects the correct
+        # landing page for mobile or desktop.
         return RedirectResponse(
-            url=f"{settings.frontend_url}/dashboard",
+            url=f"{settings.frontend_url}/auth/redirect",
             status_code=status.HTTP_303_SEE_OTHER,
         )
 

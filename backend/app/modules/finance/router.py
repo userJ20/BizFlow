@@ -73,7 +73,7 @@ class BrokerageIn(Input):
     payer: Literal["buyer", "seller"]
     deal_date: date
     terms_days: int = Field(0, ge=0, le=3650)
-
+    due_date: date | None = None
 
 # ---------------------------------------------------------
 # BANK BOOK REQUEST SCHEMAS
@@ -975,7 +975,9 @@ def brokerage(
     if fee <= 0:
         raise HTTPException(422, "Brokerage amount rounds to zero")
 
-    due = body.deal_date + timedelta(days=body.terms_days)
+    due = body.due_date or (
+        body.deal_date + timedelta(days=body.terms_days)
+    )
 
     obligation_body = ObligationIn(
         direction="receivable",

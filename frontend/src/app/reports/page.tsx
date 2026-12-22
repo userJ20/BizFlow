@@ -1,279 +1,531 @@
+
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import { api } from "@/lib/api";
 
-type Data = Record<string, unknown>;
-type PartyEntry = { debit: number; credit: number; date: string; kind: string };
-type Party = { id: string; name: string; balance: number; entries: PartyEntry[] };
-type ReportRow = { id: string; date: string; module: string; description: string; amount: number; classification: string };
-
-const STORAGE = {
-  customers: "bizflow.customers.v1",
-  suppliers: "bizflow.suppliers.v1",
-  trading: "bizflow.trading.v1",
-  brokerage: "bizflow.brokerage.v1",
-  jewellery: "bizflow.jewellery.v1",
-  other: "bizflow.other-profits.v2",
+type Obligation = {
+  id: string;
+  direction: "receivable" | "payable";
+  source: string;
+  party_name: string;
+  amount: string | number;
+  paid: string | number;
+  outstanding: string | number;
+  status: string;
 };
-const card = "rounded-xl border border-[#252b26] bg-[#111512] p-5";
-const muted = "text-sm text-[#98a49b]";
-const money = (n: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(Number.isFinite(n) ? n : 0);
-const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v)) ? Number(v) : 0;
-const text = (v: unknown, fallback = "") => typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : fallback;
-const object = (v: unknown): Data => v && typeof v === "object" && !Array.isArray(v) ? v as Data : {};
-const list = (v: unknown): Data[] => Array.isArray(v) ? v.filter((x): x is Data => !!x && typeof x === "object" && !Array.isArray(x)) : [];
-const date = (v: unknown) => text(v, "");
-function read(key: string): Data {
-  try { return object(JSON.parse(localStorage.getItem(key) || "{}")); } catch { return {}; }
-}
-function partyRows(root: Data, field: "customers" | "suppliers"): Party[] {
-  return list(root[field]).map((p, i) => {
-    const entries = list(p.entries).map((e) => ({
-      debit: num(e.debit), credit: num(e.credit), date: date(e.date), kind: text(e.kind, "manual"),
-    }));
-    return {
-      id: text(p.id, String(i)),
-      name: text(p.name, `${field === "customers" ? "Customer" : "Supplier"} ${i + 1}`),
-      balance: num(p.openingBalance) + entries.reduce((s, e) => s + e.debit - e.credit, 0),
-      entries,
-    };
-  });
-}
-function Stat({ label, value, detail }: { label: string; value: string; detail?: string }) {
-  return <div className={card}><p className={muted}>{label}</p><p className="mt-2 text-2xl font-semibold text-[#f1f4f0]">{value}</p>{detail && <p className="mt-2 text-xs text-[#78857c]">{detail}</p>}</div>;
+
+type ReportTab = "Overview" | "Receivables & Payables" | "Activity Register";
+
+const money = (value: number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(value) ? value : 0);
+
+const amount = (value: string | number) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const cardClass =
+  "rounded-xl border border-[#252b26] bg-[#111512] p-5";
+
+const muted = "text-sm text-[#879188]";
+
+function Stat({
+  label,
+  value,
+  detail,
+}: {
+  label: string;
+  value: string;
+  detail?: string;
+}) {
+  return (
+    <div className={cardClass}>
+      <p className={muted}>{label}</p>
+      <p className="mt-2 text-2xl font-semibold text-[#f0f2ee]">
+        {value}
+      </p>
+      {detail && (
+        <p className="mt-2 text-xs text-[#78857c]">{detail}</p>
+      )}
+    </div>
+  );
 }
 
 export default function FinancialReportsPage() {
-  const [ready, setReady] = useState(false);
-  const [data, setData] = useState<Record<string, Data>>({});
-  const [period, setPeriod] = useState("all");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [report, setReport] = useState("Overview");
+  const [obligations, setObligations] = useState<Obligation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState<ReportTab>("Overview");
+  const [direction, setDirection] = useState("all");
+  const [source, setSource] = useState("all");
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
-    setData({
-      customers: read(STORAGE.customers),
-      suppliers: read(STORAGE.suppliers),
-      trading: read(STORAGE.trading),
-      brokerage: read(STORAGE.brokerage),
-      jewellery: read(STORAGE.jewellery),
-      other: read(STORAGE.other),
-    });
-    setReady(true);
+    let active = true;
+
+    api
+      .get<Obligation[]>("/api/finance/obligations")
+      .then((data) => {
+        if (active) setObligations(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        if (active) setError("Unable to load financial obligations.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const customers = useMemo(() => partyRows(data.customers ?? {}, "customers"), [data]);
-  const suppliers = useMemo(() => partyRows(data.suppliers ?? {}, "suppliers"), [data]);
+  const totals = useMemo(() => {
+    return obligations.reduce(
+      (result, item) => {
+        const outstanding = amount(item.outstanding);
+        const paid = amount(item.paid);
 
-  const metrics = useMemo(() => {
-    const deals = list(data.brokerage?.deals);
-    const receiptsMap = object(data.brokerage?.receipts);
-    const brokerageEarned = deals.reduce((s, d) => s + num(d.brokerageEarned), 0);
-    const brokerageReceived = deals.reduce((s, d) => s + num(d.brokerageReceived), 0);
-    const receiptHistoryTotal = Object.values(receiptsMap).reduce<number>((sum, entries) => sum + list(entries).reduce((s, e) => s + num(e.amount), 0), 0);
-    const purchases = list(data.jewellery?.purchases);
-    const products = list(data.jewellery?.products);
-    const jewellerySales = list(data.jewellery?.sales);
-    const jewelleryPurchaseValue = purchases.reduce((s, p) => s + num(p.total), 0);
-    const productionCost = products.reduce((s, p) => s + num(p.totalCost), 0);
-    const jewellerySalesValue = jewellerySales.reduce((s, sale) => s + num(sale.sellingPrice), 0);
-    const investments = list(data.other?.investments);
-    const principalInvested = investments.reduce((s, inv) => s + num(inv.principal), 0);
-    const principalReturned = investments.reduce((s, inv) => s + list(inv.entries).filter(e => text(e.type) === "Principal Returned").reduce((a, e) => a + num(e.amount), 0), 0);
-    const investmentIncome = investments.reduce((s, inv) => s + list(inv.entries).filter(e => text(e.type) !== "Principal Returned").reduce((a, e) => a + num(e.amount), 0), 0);
-    const batches = list(data.trading?.batches);
-    const originalCarats = batches.reduce((s, b) => s + num(b.originalCarats), 0);
-    const soldCarats = batches.reduce((s, b) => s + list(b.sales).reduce((a, sale) => a + num(sale.carats), 0), 0);
-    const knownWeightLoss = batches.reduce((s, b) => {
-      if (b.physicalRemaining === null || b.physicalRemaining === undefined) return s;
-      return s + Math.max(0, num(b.originalCarats) - list(b.sales).reduce((a, sale) => a + num(sale.carats), 0) - num(b.physicalRemaining));
-    }, 0);
-    return {
-      receivables: customers.reduce((s, p) => s + Math.max(0, p.balance), 0),
-      customerAdvances: customers.reduce((s, p) => s + Math.max(0, -p.balance), 0),
-      payables: suppliers.reduce((s, p) => s + Math.max(0, p.balance), 0),
-      supplierAdvances: suppliers.reduce((s, p) => s + Math.max(0, -p.balance), 0),
-      brokerageEarned, brokerageReceived, brokerageOutstanding: Math.max(0, brokerageEarned - brokerageReceived),
-      receiptHistoryTotal, jewelleryPurchaseValue, productionCost, jewellerySalesValue,
-      jewelleryGrossDifference: jewellerySalesValue - productionCost,
-      principalInvested, principalReturned, principalOutstanding: Math.max(0, principalInvested - principalReturned), investmentIncome,
-      originalCarats, soldCarats, knownWeightLoss,
-      batchCount: batches.length, dealCount: deals.length, customerCount: customers.length, supplierCount: suppliers.length,
-    };
-  }, [data, customers, suppliers]);
+        if (item.direction === "receivable") {
+          result.receivable += outstanding;
+        } else {
+          result.payable += outstanding;
+        }
 
-  const rows = useMemo<ReportRow[]>(() => {
-    const result: ReportRow[] = [];
-    customers.forEach(p => p.entries.forEach((e, i) => result.push({
-      id: `c-${p.id}-${i}`, date: e.date, module: "Customers", description: `${p.name}: ${e.kind}`,
-      amount: e.debit || e.credit, classification: e.kind === "payment" ? "Customer payment entry" : e.kind === "sale" ? "Customer sale entry" : "Manual ledger entry",
-    })));
-    suppliers.forEach(p => p.entries.forEach((e, i) => result.push({
-      id: `s-${p.id}-${i}`, date: e.date, module: "Suppliers", description: `${p.name}: ${e.kind}`,
-      amount: e.debit || e.credit, classification: e.kind === "payment" ? "Supplier payment entry" : e.kind === "purchase" ? "Supplier purchase entry" : "Manual ledger entry",
-    })));
-    list(data.brokerage?.deals).forEach((d, i) => result.push({
-      id: `b-${text(d.id, String(i))}`, date: date(d.dealDate), module: "Brokerage",
-      description: `Deal ${text(d.reference, "—")} — brokerage earned`,
-      amount: num(d.brokerageEarned), classification: "Earned; not necessarily received",
-    }));
-    const receipts = object(data.brokerage?.receipts);
-    Object.entries(receipts).forEach(([dealId, entries]) => list(entries).forEach((e, i) => result.push({
-      id: `br-${dealId}-${i}`, date: date(e.date), module: "Brokerage",
-      description: `Brokerage receipt — ${text(e.note, "Receipt")}`,
-      amount: num(e.amount), classification: "Receipt record; payment method not captured",
-    })));
-    list(data.jewellery?.purchases).forEach((p, i) => result.push({
-      id: `jp-${text(p.id, String(i))}`, date: date(p.date), module: "Jewellery",
-      description: `${text(p.type, "Material")} purchase — ${text(p.supplier, "Supplier")}`,
-      amount: num(p.total), classification: "Purchase value; actual payment not captured",
-    }));
-    list(data.jewellery?.sales).forEach((s, i) => result.push({
-      id: `js-${text(s.id, String(i))}`, date: date(s.saleDate), module: "Jewellery",
-      description: `Jewellery sale — ${text(s.customer, "Customer")}`,
-      amount: num(s.sellingPrice), classification: `Sales value; ${text(s.paymentStatus, "payment status unknown")}`,
-    }));
-    list(data.other?.investments).forEach((inv, i) => {
-      result.push({ id: `op-${text(inv.id, String(i))}`, date: date(inv.date), module: "Other Profits", description: `${text(inv.name, "Investment")} — principal invested`, amount: num(inv.principal), classification: "Capital deployed; not an expense" });
-      list(inv.entries).forEach((e, j) => result.push({
-        id: `ope-${text(inv.id, String(i))}-${j}`, date: date(e.date), module: "Other Profits",
-        description: `${text(inv.name, "Investment")} — ${text(e.type, "Entry")}`, amount: num(e.amount),
-        classification: text(e.type) === "Principal Returned" ? "Principal returned; not income" : "Investment income",
-      }));
-    });
-    return result.sort((a, b) => a.date.localeCompare(b.date));
-  }, [customers, suppliers, data]);
+        result.paid += paid;
+        result.obligationValue += amount(item.amount);
+        return result;
+      },
+      {
+        receivable: 0,
+        payable: 0,
+        paid: 0,
+        obligationValue: 0,
+      }
+    );
+  }, [obligations]);
 
-  const filteredRows = useMemo(() => rows.filter(row => {
-    if (!row.date) return period === "all";
-    if (from && row.date < from) return false;
-    if (to && row.date > to) return false;
-    if (period === "month") {
-      const now = new Date();
-      const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-      return row.date.startsWith(currentMonth);
+  const sourceSummary = useMemo(() => {
+    const grouped = new Map<
+      string,
+      {
+        receivable: number;
+        payable: number;
+        paid: number;
+        count: number;
+      }
+    >();
+
+    for (const item of obligations) {
+      const key = item.source || "Other";
+      const current = grouped.get(key) ?? {
+        receivable: 0,
+        payable: 0,
+        paid: 0,
+        count: 0,
+      };
+
+      if (item.direction === "receivable") {
+        current.receivable += amount(item.outstanding);
+      } else {
+        current.payable += amount(item.outstanding);
+      }
+
+      current.paid += amount(item.paid);
+      current.count += 1;
+      grouped.set(key, current);
     }
-    if (period === "year") return row.date.startsWith(String(new Date().getFullYear()));
-    return true;
-  }), [rows, from, to, period]);
+
+    return Array.from(grouped.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    );
+  }, [obligations]);
+
+  const sources = useMemo(
+    () => Array.from(new Set(obligations.map((item) => item.source))),
+    [obligations]
+  );
+
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    return obligations.filter((item) => {
+      if (direction !== "all" && item.direction !== direction) {
+        return false;
+      }
+
+      if (source !== "all" && item.source !== source) {
+        return false;
+      }
+
+      if (
+        query &&
+        !`${item.party_name} ${item.source} ${item.status}`
+          .toLowerCase()
+          .includes(query)
+      ) {
+        return false;
+      }
+
+      return true;
+    });
+  }, [obligations, direction, source, search]);
 
   function exportCsv() {
-    const header = ["Date", "Module", "Description", "Amount (INR)", "Classification"];
-    const lines = [header, ...filteredRows.map(r => [r.date, r.module, r.description, String(r.amount), r.classification])];
-    const csv = lines.map(line => line.map(value => `"${String(value).replace(/"/g, '""')}"`).join(",")).join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const header = [
+      "Party",
+      "Source",
+      "Direction",
+      "Amount",
+      "Paid",
+      "Outstanding",
+      "Status",
+    ];
+
+    const rows = filtered.map((item) => [
+      item.party_name,
+      item.source,
+      item.direction,
+      amount(item.amount),
+      amount(item.paid),
+      amount(item.outstanding),
+      item.status,
+    ]);
+
+    const csv = [header, ...rows]
+      .map((row) =>
+        row
+          .map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`)
+          .join(",")
+      )
+      .join("\r\n");
+
+    const blob = new Blob(["\uFEFF" + csv], {
+      type: "text/csv;charset=utf-8;",
+    });
+
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "bizflow-financial-report.csv";
+    anchor.download = "bizflow-financial-obligations.csv";
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
-  const tabs = ["Overview", "Receivables & Payables", "Brokerage", "Jewellery", "Trading & Weight Loss", "Other Profits", "Activity Register"];
-  if (!ready) return <AppLayout><main className="p-8 text-sm text-[#9aa69c]">Loading financial reports…</main></AppLayout>;
+  const tabs: ReportTab[] = [
+    "Overview",
+    "Receivables & Payables",
+    "Activity Register",
+  ];
 
   return (
     <AppLayout>
-      <main className="min-h-screen space-y-6 bg-[#0b0e0c] p-4 text-[#eef2ee] md:p-8">
-        <header className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#65bd88]">Financials</p>
-            <h1 className="mt-2 text-3xl font-semibold">Financial Reports</h1>
-            <p className="mt-2 max-w-3xl text-sm text-[#98a49b]">Reports calculated from records currently saved in BizFlow. Figures retain their original business meaning and are not automatically treated as cash flow or net profit.</p>
-          </div>
-          <button onClick={exportCsv} className="rounded-lg border border-[#347c50] bg-[#173322] px-4 py-2.5 text-sm font-medium text-[#b8e7c7] hover:bg-[#1d402b]">Export activity CSV</button>
+      <main className="mx-auto max-w-[1500px] space-y-6 p-4 text-[#eef2ee] md:p-7">
+        <header>
+          <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">
+            FINANCIALS / REPORTS
+          </p>
+          <h1 className="mt-2 text-2xl font-semibold">
+            Financial Reports
+          </h1>
+          <p className="mt-1 text-sm text-[#879188]">
+            Financial obligation summaries from BizFlow PostgreSQL.
+          </p>
         </header>
 
         <div className="flex flex-wrap gap-2">
-          {tabs.map(tab => <button key={tab} onClick={() => setReport(tab)} className={`rounded-lg border px-3 py-2 text-sm ${report === tab ? "border-[#347c50] bg-[#173322] text-[#b8e7c7]" : "border-[#2a322c] bg-[#111512] text-[#b8c2ba]"}`}>{tab}</button>)}
+          {tabs.map((item) => (
+            <button
+              key={item}
+              onClick={() => setTab(item)}
+              className={`rounded-lg border px-3 py-2 text-sm ${
+                tab === item
+                  ? "border-[#347c50] bg-[#173322] text-[#b8e7c7]"
+                  : "border-[#2a322c] bg-[#111512] text-[#b8c2ba]"
+              }`}
+            >
+              {item}
+            </button>
+          ))}
         </div>
 
-        {report === "Overview" && <>
-          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Stat label="Customer receivables" value={money(metrics.receivables)} detail="Positive customer ledger balances" />
-            <Stat label="Supplier payables" value={money(metrics.payables)} detail="Positive supplier ledger balances" />
-            <Stat label="Brokerage outstanding" value={money(metrics.brokerageOutstanding)} detail="Earned less recorded receipts" />
-            <Stat label="External investment income" value={money(metrics.investmentIncome)} detail="Excludes principal returned" />
-          </section>
-          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Stat label="Jewellery sales value" value={money(metrics.jewellerySalesValue)} detail="Recorded sale values, not confirmed receipts" />
-            <Stat label="Jewellery purchase value" value={money(metrics.jewelleryPurchaseValue)} detail="Recorded material purchase totals" />
-            <Stat label="Trading stock purchased" value={`${metrics.originalCarats.toFixed(2)} ct`} detail={`${metrics.batchCount} own-stock batches recorded`} />
-            <Stat label="Known weight loss" value={`${metrics.knownWeightLoss.toFixed(2)} ct`} detail="Only batches with physical remaining recorded" />
-          </section>
-        </>}
-
-        {report === "Receivables & Payables" && <section className={card}>
-          <h2 className="text-lg font-semibold">Party balances</h2>
-          <p className={`mt-1 ${muted}`}>Calculated as opening balance + debit − credit.</p>
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-            <div><h3 className="mb-2 font-medium">Customers</h3>{customers.length ? customers.map(p => <div key={p.id} className="flex justify-between border-b border-[#252b26] py-3 text-sm"><span>{p.name}</span><span className={p.balance >= 0 ? "text-[#8bd4a8]" : "text-[#e6c27a]"}>{money(p.balance)}</span></div>) : <p className={muted}>No customer records.</p>}</div>
-            <div><h3 className="mb-2 font-medium">Suppliers</h3>{suppliers.length ? suppliers.map(p => <div key={p.id} className="flex justify-between border-b border-[#252b26] py-3 text-sm"><span>{p.name}</span><span className={p.balance >= 0 ? "text-[#e6c27a]" : "text-[#8bd4a8]"}>{money(p.balance)}</span></div>) : <p className={muted}>No supplier records.</p>}</div>
+        {loading ? (
+          <div className={cardClass}>
+            <p className={muted}>Loading financial reports...</p>
           </div>
-          <p className="mt-4 text-xs text-[#9aa69c]">For customers, a positive balance means the customer owes the business. For suppliers, a positive balance means the business owes the supplier. Negative balances represent advances/credit in the opposite direction.</p>
-        </section>}
-
-        {report === "Brokerage" && <section className={card}>
-          <h2 className="text-lg font-semibold">Brokerage performance</h2>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3"><Stat label="Deals" value={String(metrics.dealCount)} /><Stat label="Earned" value={money(metrics.brokerageEarned)} /><Stat label="Received" value={money(metrics.brokerageReceived)} /></div>
-          <p className="mt-4 text-sm text-[#c8d1ca]">Outstanding: <strong>{money(metrics.brokerageOutstanding)}</strong></p>
-          <p className="mt-2 text-xs text-[#9aa69c]">Receipt history is recorded separately by deal. The module does not capture receipt payment method, so receipts cannot be allocated reliably to Cash Book or Bank Book.</p>
-        </section>}
-
-        {report === "Jewellery" && <section className={card}>
-          <h2 className="text-lg font-semibold">Jewellery activity</h2>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Stat label="Material purchases" value={money(metrics.jewelleryPurchaseValue)} />
-            <Stat label="Production cost sheets" value={money(metrics.productionCost)} detail="Cost allocations; not additional purchases" />
-            <Stat label="Sales value" value={money(metrics.jewellerySalesValue)} />
-            <Stat label="Sales less production cost" value={money(metrics.jewelleryGrossDifference)} detail="Indicative only; not final net profit" />
+        ) : error ? (
+          <div className="rounded-xl border border-red-900/50 bg-red-950/20 p-5 text-sm text-red-300">
+            {error}
           </div>
-          <p className="mt-4 text-xs text-[#9aa69c]">Actual partial payment amounts are not captured in this module. Purchase and sales values must not be assumed to equal cash/bank movements.</p>
-        </section>}
+        ) : (
+          <>
+            {tab === "Overview" && (
+              <>
+                <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                  <Stat
+                    label="Customer receivables"
+                    value={money(totals.receivable)}
+                    detail="Outstanding amounts owed to the business"
+                  />
+                  <Stat
+                    label="Supplier payables"
+                    value={money(totals.payable)}
+                    detail="Outstanding amounts owed by the business"
+                  />
+                  <Stat
+                    label="Payments recorded"
+                    value={money(totals.paid)}
+                    detail="Paid amounts across recorded obligations"
+                  />
+                  <Stat
+                    label="Total obligation value"
+                    value={money(totals.obligationValue)}
+                    detail={`${obligations.length} recorded obligations`}
+                  />
+                </section>
 
-        {report === "Trading & Weight Loss" && <section className={card}>
-          <h2 className="text-lg font-semibold">Own-stock inventory movement</h2>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3"><Stat label="Original carats" value={`${metrics.originalCarats.toFixed(2)} ct`} /><Stat label="Sold carats" value={`${metrics.soldCarats.toFixed(2)} ct`} /><Stat label="Known weight loss" value={`${metrics.knownWeightLoss.toFixed(2)} ct`} /></div>
-          <p className="mt-4 text-xs text-[#9aa69c]">Weight loss is calculated only where a physical remaining quantity was recorded: original carats − sold carats − physical remaining. It is an inventory variance, not an automatic cash expense. Without-own-stock deals are not included in this inventory total.</p>
-        </section>}
+                <section className={cardClass}>
+                  <h2 className="text-lg font-semibold">
+                    Financial breakdown by source
+                  </h2>
+                  <p className={`mt-1 ${muted}`}>
+                    Outstanding receivables and payables grouped by module.
+                  </p>
 
-        {report === "Other Profits" && <section className={card}>
-          <h2 className="text-lg font-semibold">External investments and income</h2>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Stat label="Principal invested" value={money(metrics.principalInvested)} />
-            <Stat label="Principal returned" value={money(metrics.principalReturned)} />
-            <Stat label="Principal outstanding" value={money(metrics.principalOutstanding)} />
-            <Stat label="Investment income" value={money(metrics.investmentIncome)} />
-          </div>
-          <p className="mt-4 text-xs text-[#9aa69c]">Principal invested and principal returned are capital movements, not income. Investment income includes all entry types other than Principal Returned.</p>
-        </section>}
+                  {sourceSummary.length === 0 ? (
+                    <p className="mt-5 text-sm text-[#879188]">
+                      No financial obligations recorded yet.
+                    </p>
+                  ) : (
+                    <div className="mt-4 overflow-x-auto">
+                      <table className="w-full min-w-[600px] text-left text-sm">
+                        <thead className="border-b border-[#303831] text-xs uppercase text-[#879188]">
+                          <tr>
+                            <th className="px-3 py-3">Source</th>
+                            <th className="px-3 py-3 text-right">Receivables</th>
+                            <th className="px-3 py-3 text-right">Payables</th>
+                            <th className="px-3 py-3 text-right">Payments</th>
+                            <th className="px-3 py-3 text-right">Records</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#252b26]">
+                          {sourceSummary.map(([name, data]) => (
+                            <tr key={name}>
+                              <td className="px-3 py-3 font-medium">{name}</td>
+                              <td className="px-3 py-3 text-right text-[#64c990]">
+                                {money(data.receivable)}
+                              </td>
+                              <td className="px-3 py-3 text-right text-amber-300">
+                                {money(data.payable)}
+                              </td>
+                              <td className="px-3 py-3 text-right">
+                                {money(data.paid)}
+                              </td>
+                              <td className="px-3 py-3 text-right">
+                                {data.count}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
 
-        {report === "Activity Register" && <section className={card}>
-          <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">Source activity register</h2><p className={muted}>Amounts retain their module-specific classification.</p></div>
-            <div className="flex flex-wrap gap-2">
-              <select value={period} onChange={e => setPeriod(e.target.value)} className="rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm"><option value="all">All dates</option><option value="month">This month</option><option value="year">This year</option></select>
-              <input type="date" value={from} onChange={e => { setFrom(e.target.value); setPeriod("all"); }} className="rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm" />
-              <input type="date" value={to} onChange={e => { setTo(e.target.value); setPeriod("all"); }} className="rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm" />
-            </div>
-          </div>
-          <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead className="border-b border-[#303831] text-xs uppercase text-[#9aa69c]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Module</th><th className="px-3 py-3">Description</th><th className="px-3 py-3">Classification</th><th className="px-3 py-3 text-right">Amount</th></tr></thead><tbody className="divide-y divide-[#252b26]">{filteredRows.map(r => <tr key={r.id}><td className="whitespace-nowrap px-3 py-3">{r.date || "—"}</td><td className="px-3 py-3">{r.module}</td><td className="px-3 py-3">{r.description}</td><td className="px-3 py-3 text-[#9aa69c]">{r.classification}</td><td className="whitespace-nowrap px-3 py-3 text-right">{money(r.amount)}</td></tr>)}</tbody></table></div>
-          <p className="mt-3 text-xs text-[#9aa69c]">{filteredRows.length} activity record(s). Date filters apply to records with a saved date.</p>
-        </section>}
+            {tab === "Receivables & Payables" && (
+              <section className={cardClass}>
+                <h2 className="text-lg font-semibold">Party obligations</h2>
+                <p className={`mt-1 ${muted}`}>
+                  Outstanding balances from the finance obligations API.
+                </p>
 
-        <section className="rounded-xl border border-[#55472a] bg-[#19160f] p-4">
-          <p className="text-sm font-medium text-[#e8d7a9]">Important reporting limitations</p>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-[#c9bea0]">
-            <li>This report reads existing browser storage only. It does not write to or modify source module records.</li>
-            <li>Cash Book and Bank Book balances are not added here because their saved schema and imported movements are not yet a unified accounting journal.</li>
-            <li>Trading batch purchase/sale money values are not reported as revenue or expenses because own-stock sale records store carats and dates, not actual payment values.</li>
-            <li>Jewellery purchase/sale values are operational values; actual payments and partial receipts are not fully captured.</li>
-            <li>Brokerage earned and brokerage receipts are shown separately. Receipts lack payment method.</li>
-            <li>This is a management reporting view, not a statutory P&amp;L, GST return, balance sheet or audited statement.</li>
-          </ul>
-        </section>
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <Stat
+                    label="Receivables outstanding"
+                    value={money(totals.receivable)}
+                  />
+                  <Stat
+                    label="Payables outstanding"
+                    value={money(totals.payable)}
+                  />
+                </div>
+
+                <div className="mt-5 overflow-x-auto">
+                  <table className="w-full min-w-[750px] text-left text-sm">
+                    <thead className="border-b border-[#303831] text-xs uppercase text-[#879188]">
+                      <tr>
+                        <th className="px-3 py-3">Party</th>
+                        <th className="px-3 py-3">Source</th>
+                        <th className="px-3 py-3">Direction</th>
+                        <th className="px-3 py-3 text-right">Amount</th>
+                        <th className="px-3 py-3 text-right">Paid</th>
+                        <th className="px-3 py-3 text-right">Outstanding</th>
+                        <th className="px-3 py-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#252b26]">
+                      {filtered.map((item) => (
+                        <tr key={item.id}>
+                          <td className="px-3 py-3 font-medium">
+                            {item.party_name}
+                          </td>
+                          <td className="px-3 py-3">{item.source}</td>
+                          <td className="px-3 py-3 capitalize">
+                            {item.direction}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            {money(amount(item.amount))}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            {money(amount(item.paid))}
+                          </td>
+                          <td className="px-3 py-3 text-right font-medium">
+                            {money(amount(item.outstanding))}
+                          </td>
+                          <td className="px-3 py-3 capitalize text-[#a9b6ac]">
+                            {item.status}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {filtered.length === 0 && (
+                    <p className="py-6 text-center text-sm text-[#879188]">
+                      No matching obligations found.
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {tab === "Activity Register" && (
+              <section className={cardClass}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold">
+                      Financial obligation register
+                    </h2>
+                    <p className={`mt-1 ${muted}`}>
+                      This register lists obligations, not individual payment transactions.
+                    </p>
+                  </div>
+                  <button
+                    onClick={exportCsv}
+                    className="rounded-lg border border-[#347c50] bg-[#173322] px-4 py-2.5 text-sm font-medium text-[#b8e7c7] hover:bg-[#1d402b]"
+                  >
+                    Export CSV
+                  </button>
+                </div>
+
+                <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                  <input
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Search party or status..."
+                    className="rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm outline-none focus:border-[#347c50]"
+                  />
+
+                  <select
+                    value={direction}
+                    onChange={(event) => setDirection(event.target.value)}
+                    className="rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm"
+                  >
+                    <option value="all">All directions</option>
+                    <option value="receivable">Receivables</option>
+                    <option value="payable">Payables</option>
+                  </select>
+
+                  <select
+                    value={source}
+                    onChange={(event) => setSource(event.target.value)}
+                    className="rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm"
+                  >
+                    <option value="all">All sources</option>
+                    {sources.map((item) => (
+                      <option key={item} value={item}>
+                        {item}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full min-w-[700px] text-left text-sm">
+                    <thead className="border-b border-[#303831] text-xs uppercase text-[#879188]">
+                      <tr>
+                        <th className="px-3 py-3">Party</th>
+                        <th className="px-3 py-3">Source</th>
+                        <th className="px-3 py-3">Direction</th>
+                        <th className="px-3 py-3 text-right">Amount</th>
+                        <th className="px-3 py-3 text-right">Outstanding</th>
+                        <th className="px-3 py-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#252b26]">
+                      {filtered.map((item) => (
+                        <tr key={item.id}>
+                          <td className="px-3 py-3">{item.party_name}</td>
+                          <td className="px-3 py-3">{item.source}</td>
+                          <td className="px-3 py-3 capitalize">
+                            {item.direction}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            {money(amount(item.amount))}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            {money(amount(item.outstanding))}
+                          </td>
+                          <td className="px-3 py-3 capitalize">
+                            {item.status}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {filtered.length === 0 && (
+                    <p className="py-6 text-center text-sm text-[#879188]">
+                      No matching records.
+                    </p>
+                  )}
+                </div>
+
+                <p className="mt-3 text-xs text-[#879188]">
+                  {filtered.length} obligation record(s) shown.
+                </p>
+              </section>
+            )}
+
+            <section className="rounded-xl border border-[#55472a] bg-[#19160f] p-4">
+              <p className="text-sm font-medium text-[#e8d7a9]">
+                Reporting limitations
+              </p>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-[#c9bea0]">
+                <li>
+                  Figures are based on the finance obligations endpoint.
+                </li>
+                <li>
+                  Outstanding balances are not the same as cash or bank balances.
+                </li>
+                <li>
+                  This report does not calculate net profit, GST, or a statutory
+                  balance sheet.
+                </li>
+                <li>
+                  Module-specific reports should only be added when their
+                  underlying backend data is available.
+                </li>
+              </ul>
+            </section>
+          </>
+        )}
       </main>
     </AppLayout>
   );

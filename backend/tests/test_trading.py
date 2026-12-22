@@ -1,4 +1,5 @@
-﻿
+
+from decimal import Decimal
 import os
 import uuid
 from types import SimpleNamespace
@@ -200,3 +201,46 @@ def test_owner_cannot_access_another_owners_batch(monkeypatch):
     listing = client.get("/api/trading/batches")
     assert listing.status_code == 200
     assert all(batch["id"] != str(other_batch_id) for batch in listing.json())
+
+def test_dynamic_cp_weight_loss_and_immutable_rate(monkeypatch):
+    client, _, _ = setup_client(monkeypatch)
+    # Purchase 500 CTS at 100
+    b = client.post(
+        "/api/trading/batches",
+        json={
+            "batch_no": "B-001",
+            "supplier": "Shah Diamonds",
+            "original_carats": "500.000",
+            "purchase_rate": "100.00",
+            "desired_additional_profit_per_carat": "10.00",
+        },
+    )
+    assert b.status_code == 201
+    batch_id = b.json()["id"]
+
+    # Sell 300 CTS at 125 -> profit 7500, remaining 200, revised CP 62.50, suggested 72.50
+    s1 = client.post(
+        f"/api/trading/batches/{batch_id}/sales",
+        json={"customer": "Mehta Jewellers", "carats": "300.000", "selling_rate": "125.00"},
+    )
+    assert s1.status_code == 201
+    data = s1.json()
+    assert Decimal(str(data["remaining_carats"])) == Decimal("200.000")
+    assert Decimal(str(data["cumulative_profit"])) == Decimal("7500.00")
+    assert Decimal(str(data["revised_cost_price_per_carat"])) == Decimal("62.50")
+    assert Decimal(str(data["suggested_selling_rate"])) == Decimal("72.50")
+
+    # Original purchase rate cannot be overwritten after first sale
+    patch = client.patch(f"/api/trading/batches/{batch_id}", json={"purchase_rate": "110.00"})
+    assert patch.status_code == 409
+
+    # Reconcile physical remaining = 195.000 -> weight loss = 200 - 195 = 5.000 (1.00%)
+    rec = client.post(
+        f"/api/trading/batches/{batch_id}/reconcile",
+        json={"physical_carats": "195.000"},
+    )
+    assert rec.status_code == 200
+    assert Decimal(str(rec.json()["weight_loss"])) == Decimal("5.000")
+    assert Decimal(str(rec.json()["weight_loss_percentage"])) == Decimal("1.00")
+    # Weight loss must not be double-deducted from Dynamic CP
+    assert Decimal(str(rec.json()["revised_cost_price_per_carat"])) == Decimal("62.50")

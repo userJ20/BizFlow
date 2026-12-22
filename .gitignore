@@ -17,3 +17,11 @@
 *.tsbuildinfo
 npm-debug.log*
 yarn-debug.log*
+
+# Local legacy code copies
+/backend/.app/
+/frontend/.src/
+
+# Local temporary files
+/due-date-search.txt
+/bizflow_before_backend_integration.sql

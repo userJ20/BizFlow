@@ -1,14 +1,21 @@
 
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.core.config import settings
+from app.db.session import engine
 from app.modules.auth.router import router as auth_router
 from app.modules.customers.router import router as customers_router
 from app.modules.suppliers.router import router as suppliers_router
 from app.modules.finance.router import router as finance_router
 from app.modules.trading.router import router as trading_router
+from app.modules.jewellery.router import router as jewellery_router
+from app.modules.other_profits.router import router as other_profits_router
+from app.modules.documents.router import router as documents_router
+from app.modules.calendar.router import router as calendar_router
 
 
 app = FastAPI(
@@ -29,7 +36,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_url],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 
@@ -38,6 +45,10 @@ app.include_router(customers_router)
 app.include_router(suppliers_router)
 app.include_router(finance_router)
 app.include_router(trading_router)
+app.include_router(jewellery_router)
+app.include_router(other_profits_router)
+app.include_router(documents_router)
+app.include_router(calendar_router)
 
 
 @app.get("/health")
@@ -46,3 +57,20 @@ def health_check():
         "status": "online",
         "application": "BizFlow API",
     }
+
+
+@app.get("/health/db")
+def database_health_check():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return {"status": "online", "database": "connected"}
+    except Exception as exc:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "status": "error",
+                "database": "unavailable",
+                "detail": str(exc),
+            },
+        )
