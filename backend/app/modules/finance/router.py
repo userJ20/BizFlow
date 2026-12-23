@@ -955,7 +955,11 @@ def reconcile(
     }
 
 
-@router.post("/brokerage", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/brokerage",
+    status_code=status.HTTP_201_CREATED,
+    tags=["Brokerage"],
+)
 def brokerage(
     body: BrokerageIn,
     db: Session = Depends(get_db),

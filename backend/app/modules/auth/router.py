@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.owner import Owner
-from app.modules.auth.dependencies import get_current_owner as require_current_owner
+from app.modules.auth.dependencies import (
+    get_google_authenticated_owner,
+)
 from app.modules.auth.service import (
     ensure_google_configured,
     get_or_create_owner,
@@ -85,10 +87,9 @@ async def google_callback(
             detail="Google authentication failed. Check backend logs.",
         )
 
-
 @router.get("/me")
 def current_owner(
-    owner: Owner = Depends(require_current_owner),
+    owner: Owner = Depends(get_google_authenticated_owner),
 ):
     return {
         "id": str(owner.id),

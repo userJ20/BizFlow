@@ -695,7 +695,7 @@ export default function TradingPage() {
               onClick={() => setMessage("")}
               aria-label="Dismiss message"
             >
-              +ù
+              ×
             </button>
           </div>
         )}
@@ -795,14 +795,14 @@ export default function TradingPage() {
             </label>
 
             <label className="mt-4 block text-xs text-[#aab3aa]">
-              Purchase Rate (Gé¦/ct)
+              Purchase Rate (₹/ct)
               <input className={inputClass} type="number" min="0.01" step="0.01"
                 value={ownPurchaseRate} onChange={(e) => setOwnPurchaseRate(e.target.value)}
                 placeholder="e.g. 100.00" />
             </label>
 
             <label className="mt-4 block text-xs text-[#aab3aa]">
-              Desired Additional Profit (Gé¦/ct)
+              Desired Additional Profit (₹/ct)
               <input className={inputClass} type="number" min="0" step="0.01"
                 value={desiredAdditionalProfit} onChange={(e) => setDesiredAdditionalProfit(e.target.value)}
                 placeholder="e.g. 10.00" />
@@ -839,7 +839,7 @@ export default function TradingPage() {
                 <option value="">Choose a purchase batch</option>
                 {batches.map((batch) => (
                   <option key={batch.id} value={batch.id}>
-                    {batch.batchNo} GÇö {batch.supplier}
+                    {batch.batchNo} — {batch.supplier}
                   </option>
                 ))}
               </select>
@@ -887,11 +887,11 @@ export default function TradingPage() {
               <div className="mt-5 rounded-lg border border-[#303831] bg-[#0d100e] p-4">
                 <h3 className="text-sm font-semibold">Dynamic Cost & Selling Rate</h3>
                 <div className="mt-3 grid grid-cols-2 gap-4 text-sm">
-                  <div><p className="text-xs text-[#7e887f]">Original purchase rate</p><p className="mt-1"> {selectedBatch.purchaseRate == null ? "Not set" : `Gé¦${selectedBatch.purchaseRate.toFixed(2)}/ct`}</p></div>
-                  <div><p className="text-xs text-[#7e887f]">Cumulative profit</p><p className="mt-1">{selectedBatch.cumulativeProfit == null ? "Unavailable" : `Gé¦${selectedBatch.cumulativeProfit.toFixed(2)}`}</p></div>
-                  <div><p className="text-xs text-[#7e887f]">Adjusted remaining cost</p><p className="mt-1">{selectedBatch.adjustedRemainingCost == null ? "Unavailable" : `Gé¦${selectedBatch.adjustedRemainingCost.toFixed(2)}`}</p></div>
-                  <div><p className="text-xs text-[#7e887f]">Revised cost price</p><p className="mt-1">{selectedBatch.revisedCostPricePerCarat == null ? "Unavailable" : `Gé¦${selectedBatch.revisedCostPricePerCarat.toFixed(2)}/ct`}</p></div>
-                  <div className="col-span-2"><p className="text-xs text-[#7e887f]">Suggested selling rate</p><p className="mt-1 text-xl font-semibold text-[#70d59a]">{selectedBatch.suggestedSellingRate == null ? "Set purchase rate and desired profit to calculate" : `Gé¦${selectedBatch.suggestedSellingRate.toFixed(2)}/ct`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Original purchase rate</p><p className="mt-1"> {selectedBatch.purchaseRate == null ? "Not set" : `₹${selectedBatch.purchaseRate.toFixed(2)}/ct`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Cumulative profit</p><p className="mt-1">{selectedBatch.cumulativeProfit == null ? "Unavailable" : `₹${selectedBatch.cumulativeProfit.toFixed(2)}`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Adjusted remaining cost</p><p className="mt-1">{selectedBatch.adjustedRemainingCost == null ? "Unavailable" : `₹${selectedBatch.adjustedRemainingCost.toFixed(2)}`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Revised cost price</p><p className="mt-1">{selectedBatch.revisedCostPricePerCarat == null ? "Unavailable" : `₹${selectedBatch.revisedCostPricePerCarat.toFixed(2)}/ct`}</p></div>
+                  <div className="col-span-2"><p className="text-xs text-[#7e887f]">Suggested selling rate</p><p className="mt-1 text-xl font-semibold text-[#70d59a]">{selectedBatch.suggestedSellingRate == null ? "Set purchase rate and desired profit to calculate" : `₹${selectedBatch.suggestedSellingRate.toFixed(2)}/ct`}</p></div>
                 </div>
               </div>
 
@@ -905,7 +905,7 @@ export default function TradingPage() {
                 </p>
 
                 <label className="mt-4 block text-xs text-[#aab3aa]">
-                  Purchase Rate (Gé¦/ct)
+                  Purchase Rate (₹/ct)
                   <input
                     className={inputClass}
                     type="number"
@@ -928,7 +928,7 @@ export default function TradingPage() {
                 )}
 
                 <label className="mt-4 block text-xs text-[#aab3aa]">
-                  Desired Additional Profit (Gé¦/ct)
+                  Desired Additional Profit (₹/ct)
                   <input
                     className={inputClass}
                     type="number"
@@ -997,7 +997,7 @@ export default function TradingPage() {
             </label>
 
             <label className="mt-4 block text-xs text-[#aab3aa]">
-              Selling Rate (Gé¦/ct)
+              Selling Rate (₹/ct)
               <input className={inputClass} type="number" min="0.01" step="0.01"
                 value={ownSellingRate} onChange={(e) => setOwnSellingRate(e.target.value)}
                 placeholder="e.g. 125.00" />
@@ -1163,7 +1163,7 @@ export default function TradingPage() {
         {selectedBatch && (
           <section className={cardClass}>
             <h2 className="text-base font-semibold">
-              Sales History GÇö {selectedBatch.batchNo}
+              Sales History — {selectedBatch.batchNo}
             </h2>
 
             <div className="mt-4 overflow-x-auto">
@@ -1187,8 +1187,8 @@ export default function TradingPage() {
                       <td className="px-3 py-3">{sale.customer}</td>
                       <td className="px-3 py-3">{sale.date}</td>
                       <td className="px-3 py-3">{sale.carats.toFixed(3)} cts</td>
-                      <td className="px-3 py-3">{sale.sellingRate == null ? "GÇö" : `Gé¦${sale.sellingRate.toFixed(2)}/ct`}</td>
-                      <td className="px-3 py-3">{sale.saleProfit == null ? "GÇö" : `Gé¦${sale.saleProfit.toFixed(2)}`}</td>
+                      <td className="px-3 py-3">{sale.sellingRate == null ? "—" : `₹${sale.sellingRate.toFixed(2)}/ct`}</td>
+                      <td className="px-3 py-3">{sale.saleProfit == null ? "—" : `₹${sale.saleProfit.toFixed(2)}`}</td>
                     </tr>
                   ))}
 
@@ -1223,7 +1223,7 @@ export default function TradingPage() {
             ].map(([label, value]) => (
               <div className={cardClass} key={label}>
                 <p className="text-xs text-[#939d94]">{label}</p>
-                <p className="mt-3 text-xl font-semibold">{typeof value === "number" && label !== "Deals" ? `Gé¦${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : value}</p>
+                <p className="mt-3 text-xl font-semibold">{typeof value === "number" && label !== "Deals" ? `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : value}</p>
               </div>
             ))}
           </section>
@@ -1237,7 +1237,7 @@ export default function TradingPage() {
                 ["Supplier", directSupplier, setDirectSupplier, "Supplier name"],
                 ["Customer", directCustomer, setDirectCustomer, "Customer name"],
                 ["Diamond Quality", quality, setQuality, "e.g. VVS / VS / SI"],
-                ["Size / Sieve", sieve, setSieve, "e.g. 2.00GÇô2.99"],
+                ["Size / Sieve", sieve, setSieve, "e.g. 2.00–2.99"],
               ].map(([label, value, setter, placeholder]) => (
                 <label key={label as string} className="mt-4 block text-xs text-[#aab3aa]">{label as string}
                   <input className={inputClass} value={value as string} onChange={(e) => (setter as (value: string) => void)(e.target.value)} placeholder={placeholder as string} />
@@ -1254,15 +1254,15 @@ export default function TradingPage() {
               <label className="mt-4 block text-xs text-[#aab3aa]">Deal
                 <select className={inputClass} value={selectedDirectDealId ?? ""} onChange={(e) => setSelectedDirectDealId(e.target.value || null)}>
                   <option value="">Choose a deal</option>
-                  {directDeals.map((deal) => <option key={deal.id} value={deal.id}>{deal.dealRef} GÇö {deal.supplier} GåÆ {deal.customer}</option>)}
+                  {directDeals.map((deal) => <option key={deal.id} value={deal.id}>{deal.dealRef} — {deal.supplier} → {deal.customer}</option>)}
                 </select>
               </label>
               {selectedDirectDeal ? (
                 <div className="mt-5 grid grid-cols-2 gap-4 text-sm">
                   <div><p className="text-xs text-[#7e887f]">Supplier</p><p className="mt-1">{selectedDirectDeal.supplier}</p></div>
                   <div><p className="text-xs text-[#7e887f]">Customer</p><p className="mt-1">{selectedDirectDeal.customer}</p></div>
-                  <div><p className="text-xs text-[#7e887f]">Quality</p><p className="mt-1">{selectedDirectDeal.quality || "GÇö"}</p></div>
-                  <div><p className="text-xs text-[#7e887f]">Size / Sieve</p><p className="mt-1">{selectedDirectDeal.sieve || "GÇö"}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Quality</p><p className="mt-1">{selectedDirectDeal.quality || "—"}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Size / Sieve</p><p className="mt-1">{selectedDirectDeal.sieve || "—"}</p></div>
                 </div>
               ) : <p className="mt-6 text-sm text-[#788279]">Create or select a deal to add its purchase and sale records.</p>}
             </div>
@@ -1275,13 +1275,13 @@ export default function TradingPage() {
               <div className="mt-4 grid grid-cols-2 gap-3">
                 <label className="text-xs text-[#aab3aa]">Pieces<input className={inputClass} type="number" min="1" step="1" value={purchasePieces} onChange={(e) => setPurchasePieces(e.target.value)} /></label>
                 <label className="text-xs text-[#aab3aa]">Carats<input className={inputClass} type="number" min="0.001" step="0.001" value={directPurchaseCarats} onChange={(e) => setDirectPurchaseCarats(e.target.value)} /></label>
-                <label className="text-xs text-[#aab3aa]">Purchase Rate (Gé¦/ct)<input className={inputClass} type="number" min="0.01" step="0.01" value={purchaseRate} onChange={(e) => setPurchaseRate(e.target.value)} /></label>
+                <label className="text-xs text-[#aab3aa]">Purchase Rate (₹/ct)<input className={inputClass} type="number" min="0.01" step="0.01" value={purchaseRate} onChange={(e) => setPurchaseRate(e.target.value)} /></label>
                 <label className="text-xs text-[#aab3aa]">Purchase Date<input className={inputClass} type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} /></label>
                 <label className="text-xs text-[#aab3aa]">Payment Terms<input className={inputClass} value={purchaseTerms} onChange={(e) => setPurchaseTerms(e.target.value)} placeholder="e.g. 30 days" /></label>
                 <label className="text-xs text-[#aab3aa]">Due Date<input className={inputClass} type="date" value={purchaseDueDate} onChange={(e) => setPurchaseDueDate(e.target.value)} /></label>
                 <label className="col-span-2 text-xs text-[#aab3aa]">Payment Status<select className={inputClass} value={purchaseStatus} onChange={(e) => setPurchaseStatus(e.target.value)}><option>Pending</option><option>Partially Paid</option><option>Paid</option><option>Overdue</option></select></label>
               </div>
-              <p className="mt-4 text-sm text-[#aab3aa]">Purchase amount preview: <strong className="text-white">Gé¦{(Number(directPurchaseCarats) * Number(purchaseRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
+              <p className="mt-4 text-sm text-[#aab3aa]">Purchase amount preview: <strong className="text-white">₹{(Number(directPurchaseCarats) * Number(purchaseRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
               <button className={`${buttonClass} mt-5 w-full`} type="submit" disabled={!selectedDirectDeal}>Save Purchase Record</button>
             </form>
 
@@ -1291,13 +1291,13 @@ export default function TradingPage() {
               <div className="mt-4 grid grid-cols-2 gap-3">
                 <label className="text-xs text-[#aab3aa]">Pieces Sold<input className={inputClass} type="number" min="1" step="1" value={salePieces} onChange={(e) => setSalePieces(e.target.value)} /></label>
                 <label className="text-xs text-[#aab3aa]">Carats Sold<input className={inputClass} type="number" min="0.001" step="0.001" value={directSaleCarats} onChange={(e) => setDirectSaleCarats(e.target.value)} /></label>
-                <label className="text-xs text-[#aab3aa]">Selling Rate (Gé¦/ct)<input className={inputClass} type="number" min="0.01" step="0.01" value={sellingRate} onChange={(e) => setSellingRate(e.target.value)} /></label>
+                <label className="text-xs text-[#aab3aa]">Selling Rate (₹/ct)<input className={inputClass} type="number" min="0.01" step="0.01" value={sellingRate} onChange={(e) => setSellingRate(e.target.value)} /></label>
                 <label className="text-xs text-[#aab3aa]">Sale Date<input className={inputClass} type="date" value={saleDate} onChange={(e) => setSaleDate(e.target.value)} /></label>
                 <label className="text-xs text-[#aab3aa]">Payment Terms<input className={inputClass} value={saleTerms} onChange={(e) => setSaleTerms(e.target.value)} placeholder="e.g. 15 days" /></label>
                 <label className="text-xs text-[#aab3aa]">Due Date<input className={inputClass} type="date" value={saleDueDate} onChange={(e) => setSaleDueDate(e.target.value)} /></label>
                 <label className="col-span-2 text-xs text-[#aab3aa]">Payment Status<select className={inputClass} value={saleStatus} onChange={(e) => setSaleStatus(e.target.value)}><option>Pending</option><option>Partially Paid</option><option>Paid</option><option>Overdue</option></select></label>
               </div>
-              <p className="mt-4 text-sm text-[#aab3aa]">Sales amount preview: <strong className="text-white">Gé¦{(Number(directSaleCarats) * Number(sellingRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
+              <p className="mt-4 text-sm text-[#aab3aa]">Sales amount preview: <strong className="text-white">₹{(Number(directSaleCarats) * Number(sellingRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
               <button className={`${buttonClass} mt-5 w-full`} type="submit" disabled={!selectedDirectDeal}>Save Sales Record</button>
             </form>
           </section>
@@ -1306,14 +1306,14 @@ export default function TradingPage() {
             <h2 className="text-base font-semibold">Direct-Trading Deal Register</h2>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="text-xs text-[#7e887f]"><tr className="border-b border-[#252b26]">{["Deal", "Supplier", "Customer", "Purchase (Gé¦)", "Sale (Gé¦)", "Profit Preview (Gé¦)", "Purchase Status", "Sale Status"].map((heading) => <th key={heading} className="whitespace-nowrap px-3 py-3 font-medium">{heading}</th>)}</tr></thead>
+                <thead className="text-xs text-[#7e887f]"><tr className="border-b border-[#252b26]">{["Deal", "Supplier", "Customer", "Purchase (₹)", "Sale (₹)", "Profit Preview (₹)", "Purchase Status", "Sale Status"].map((heading) => <th key={heading} className="whitespace-nowrap px-3 py-3 font-medium">{heading}</th>)}</tr></thead>
                 <tbody>
                   {directDeals.map((deal) => {
                     const purchaseAmount = deal.purchase ? deal.purchase.carats * deal.purchase.rate : 0;
                     const saleAmount = deal.sale ? deal.sale.carats * deal.sale.rate : 0;
                     return <tr key={deal.id} onClick={() => setSelectedDirectDealId(deal.id)} className={`cursor-pointer border-b border-[#252b26] hover:bg-[#171d18] ${selectedDirectDealId === deal.id ? "bg-[#17251b]" : ""}`}>
                       <td className="px-3 py-4 font-medium text-[#8bd4a8]">{deal.dealRef}</td><td className="px-3 py-4">{deal.supplier}</td><td className="px-3 py-4">{deal.customer}</td>
-                      <td className="px-3 py-4">{deal.purchase ? purchaseAmount.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "GÇö"}</td><td className="px-3 py-4">{deal.sale ? saleAmount.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "GÇö"}</td>
+                      <td className="px-3 py-4">{deal.purchase ? purchaseAmount.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}</td><td className="px-3 py-4">{deal.sale ? saleAmount.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}</td>
                       <td className="px-3 py-4 text-[#70d59a]">{deal.purchase && deal.sale ? (saleAmount - purchaseAmount).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "Pending"}</td><td className="px-3 py-4">{deal.purchase?.status ?? "Not recorded"}</td><td className="px-3 py-4">{deal.sale?.status ?? "Not recorded"}</td>
                     </tr>;
                   })}
@@ -1323,10 +1323,10 @@ export default function TradingPage() {
             </div>
           </section>
           {selectedDirectDeal && <section className={cardClass}>
-            <h2 className="text-base font-semibold">Linked Records GÇö {selectedDirectDeal.dealRef}</h2>
+            <h2 className="text-base font-semibold">Linked Records — {selectedDirectDeal.dealRef}</h2>
             <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Supplier payable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.purchase ? `Gé¦${(selectedDirectDeal.purchase.carats * selectedDirectDeal.purchase.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Purchase not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.purchase ? `${selectedDirectDeal.purchase.status} -+ Due ${selectedDirectDeal.purchase.dueDate || "not set"}` : selectedDirectDeal.supplier}</p></div>
-              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Customer receivable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.sale ? `Gé¦${(selectedDirectDeal.sale.carats * selectedDirectDeal.sale.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Sale not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.sale ? `${selectedDirectDeal.sale.status} -+ Due ${selectedDirectDeal.sale.dueDate || "not set"}` : selectedDirectDeal.customer}</p></div>
+              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Supplier payable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.purchase ? `₹${(selectedDirectDeal.purchase.carats * selectedDirectDeal.purchase.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Purchase not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.purchase ? `${selectedDirectDeal.purchase.status} -+ Due ${selectedDirectDeal.purchase.dueDate || "not set"}` : selectedDirectDeal.supplier}</p></div>
+              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Customer receivable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.sale ? `₹${(selectedDirectDeal.sale.carats * selectedDirectDeal.sale.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Sale not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.sale ? `${selectedDirectDeal.sale.status} -+ Due ${selectedDirectDeal.sale.dueDate || "not set"}` : selectedDirectDeal.customer}</p></div>
             </div>
             <p className="mt-4 text-xs text-[#788279]">Purchase and sale are linked through this deal reference only. No owned-stock batch or inventory quantity is created.</p>
           </section>}

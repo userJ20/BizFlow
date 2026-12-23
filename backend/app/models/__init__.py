@@ -1,6 +1,7 @@
-﻿from app.models.owner import Owner
+from app.models.owner import Owner
 from app.models.customer import Customer
 from app.models.supplier import Supplier
+from app.modules.settings.models import OwnerSettings, SettingsAuditLog
 
 from app.modules.finance.models import Account, Obligation, DueDateChange, Payment
 from app.modules.trading.models import (
@@ -21,7 +22,7 @@ from app.modules.documents.models import Document
 from app.modules.calendar.models import CalendarEvent, Notification
 
 __all__ = [
-    "Owner", "Customer", "Supplier",
+    "Owner", "Customer", "Supplier", "BackupRecord",
     "Account", "Obligation", "DueDateChange", "Payment",
     "StockBatch", "StockSale",
     "DirectTradingDeal", "DirectTradingPurchase", "DirectTradingSale",
@@ -30,3 +31,6 @@ __all__ = [
     "Investment", "InvestmentEntry",
     "Document", "CalendarEvent", "Notification",
 ]
+
+from app.modules.settings.backup_models import BackupRecord
+

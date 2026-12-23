@@ -1,0 +1,56 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0d0c">
+  <title>BizFlow - Offline</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: #0b0d0c;
+      color: #f0f2ee;
+      font-family: Arial, sans-serif;
+      text-align: center;
+    }
+    main { max-width: 360px; }
+    .logo {
+      display: grid;
+      place-items: center;
+      width: 76px;
+      height: 76px;
+      margin: 0 auto 24px;
+      border-radius: 22px;
+      background: #173c2a;
+      color: #75d69a;
+      font-size: 40px;
+      font-weight: bold;
+    }
+    p { color: #9ca59d; line-height: 1.6; }
+    button {
+      margin-top: 18px;
+      padding: 12px 22px;
+      border: 0;
+      border-radius: 10px;
+      background: #26774b;
+      color: white;
+      font-size: 14px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="logo">B</div>
+    <h1>You're offline</h1>
+    <p>BizFlow can't connect right now. Check your internet connection and try again.</p>
+    <button onclick="location.reload()">Try again</button>
+  </main>
+</body>
+</html>

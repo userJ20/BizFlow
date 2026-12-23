@@ -10,3 +10,5 @@ python-multipart
 authlib
 httpx
 itsdangerous
+
+cryptography>=51.0.1

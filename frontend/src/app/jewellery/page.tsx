@@ -63,7 +63,7 @@ type MaterialLine = {
 const inputClass =
   "mt-2 w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2.5 text-sm text-white outline-none focus:border-[#389966]";
 const labelClass = "block text-xs text-[#aab3aa]";
-const cardClass = "rounded-xl border border-[#252b26] bg-[#111512] p-5";
+const cardClass = "rounded-xl border border-[#252b26] bg-[#111512] p-4 sm:p-5";
 const buttonClass =
   "rounded-lg bg-[#26774b] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#318c5b] disabled:cursor-not-allowed disabled:opacity-50";
 
@@ -436,13 +436,13 @@ export default function JewelleryPage() {
 
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1600px] space-y-6 p-7">
+      <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-7">
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">
               BUSINESS / JEWELLERY
             </p>
-            <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">
+            <h1 className="mt-2 text-xl font-semibold text-[#f0f2ee] sm:text-2xl">
               Jewellery Management
             </h1>
             <p className="mt-1 text-sm text-[#879188]">
@@ -468,7 +468,7 @@ export default function JewelleryPage() {
           </div>
         )}
 
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <section className="hidden grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 md:grid">
           {[
             ["Material Purchases", money(summary.purchaseValue)],
             ["Production Cost", money(summary.productionCost)],
@@ -484,7 +484,26 @@ export default function JewelleryPage() {
           ))}
         </section>
 
-        <nav className="flex flex-wrap gap-2 border-b border-[#252b26] pb-3">
+        {/* Compact section selector on mobile */}
+        <div className="md:hidden">
+          <label className={labelClass}>
+            Jewellery section
+            <select
+              className={inputClass}
+              value={tab}
+              onChange={(event) =>
+                setTab(event.target.value as "purchases" | "production" | "sales")
+              }
+            >
+              <option value="purchases">Purchases</option>
+              <option value="production">Product Costing</option>
+              <option value="sales">Sales</option>
+            </select>
+          </label>
+        </div>
+
+        {/* Existing desktop section tabs */}
+        <nav className="hidden flex-wrap gap-2 border-b border-[#252b26] pb-3 md:flex">
           {([
             ["purchases", "Purchases"],
             ["production", "Product Costing"],
@@ -634,7 +653,7 @@ export default function JewelleryPage() {
                 </div>
                 <span className="text-xs text-[#8e988f]">{purchases.length} records</span>
               </div>
-              <div className="mt-4 overflow-x-auto">
+              <div className="mt-4 overflow-x-auto rounded-lg">
                 <table className="w-full min-w-[680px] text-left text-sm">
                   <thead className="text-xs text-[#7e887f]">
                     <tr className="border-b border-[#252b26]">
@@ -1087,7 +1106,7 @@ export default function JewelleryPage() {
               <p className="mt-1 text-xs text-[#7e887f]">
                 Each sale is linked to its product and manufacturing cost.
               </p>
-              <div className="mt-4 overflow-x-auto">
+              <div className="mt-4 overflow-x-auto rounded-lg">
                 <table className="w-full min-w-[760px] text-left text-sm">
                   <thead className="text-xs text-[#7e887f]">
                     <tr className="border-b border-[#252b26]">

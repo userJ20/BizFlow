@@ -1,4 +1,4 @@
-
+﻿
 "use client";
 
 import Link from "next/link";
@@ -14,15 +14,25 @@ import {
 
 const mobileNav = [
   ["Trading", "/trading", "◇"],
-  ["Brokerage", "/brokerage", "▤"],
+  ["Brokerage", "/brokerage", "⇄"],
   ["Jewellery", "/jewellery", "◈"],
-  ["Profits", "/other-profits", "₹"],
+  ["Payments", "/payments", "₹"],
+  ["Customers", "/customers", "♙"],
+  ["Suppliers", "/suppliers", "▣"],
 ] as const;
 
 const mobileMoreNav = [
-  ["Payments", "/payments"],
-  ["Customers", "/customers"],
-  ["Suppliers", "/suppliers"],
+  ["Dashboard", "/dashboard"],
+  ["Transactions", "/transactions"],
+  ["Other Profits", "/other-profits"],
+  ["Cash Book", "/cash-book"],
+  ["Bank Book", "/bank-book"],
+  ["Ledgers", "/ledgers"],
+  ["Financial Reports", "/reports"],
+  ["Calendar", "/calendar"],
+  ["Notifications", "/notifications"],
+  ["Documents", "/documents"],
+  ["Settings", "/settings"],
 ] as const;
 
 const navigation = [
@@ -47,7 +57,6 @@ const navigation = [
   {
     section: "FINANCIALS",
     items: [
-      ["Payments", "/payments"],
       ["Cash Book", "/cash-book"],
       ["Bank Book", "/bank-book"],
       ["Payments", "/payments"],
@@ -103,7 +112,6 @@ export default function AppLayout({
     };
 
     refreshQueue();
-
     window.addEventListener("online", handleOnline);
 
     return () => {
@@ -150,10 +158,14 @@ export default function AppLayout({
     }
   };
 
+  const isMobileLandingPage = pathname === "/notifications";
+
   const activePage =
     navigation
       .flatMap((group) => group.items)
       .find(([, href]) => href === pathname)?.[0] ?? "Dashboard";
+
+  const pageTitle = isMobileLandingPage ? "Home" : activePage;
 
   const ownerInitials =
     owner?.display_name
@@ -262,31 +274,43 @@ export default function AppLayout({
 
       {/* Main Content */}
       <main
-        className={`min-h-screen pb-20 transition-all md:pb-0 ${
+        className={`min-h-screen transition-all ${
+          isMobileLandingPage ? "pb-0" : "pb-20"
+        } md:pb-0 ${
           collapsed ? "md:ml-[76px]" : "md:ml-[250px]"
         }`}
       >
         {/* Header */}
-        <header className="sticky top-0 z-20 flex h-[76px] items-center justify-between border-b border-[#252b26] bg-[#0d100e]/95 px-7 backdrop-blur">
-          <div className="flex items-center gap-4">
+        <header className="sticky top-0 z-20 flex h-[76px] items-center justify-between border-b border-[#252b26] bg-[#0d100e]/95 px-4 backdrop-blur sm:px-7">
+          <div className="flex items-center gap-3">
+            {/* Desktop sidebar toggle */}
             <button
               type="button"
               onClick={() => setCollapsed((value) => !value)}
               aria-label="Toggle sidebar"
-              className="text-xl text-[#9ca59d] hover:text-white"
+              className="hidden text-xl text-[#9ca59d] hover:text-white md:block"
             >
               ☰
             </button>
 
+            {/* Mobile Home button */}
+            <Link
+              href="/notifications"
+              aria-label="Go to Home"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-xl text-[#9ca59d] transition hover:bg-[#17231a] hover:text-[#55d18f] md:hidden"
+            >
+              ⌂
+            </Link>
+
             <div>
-              <h2 className="text-[15px] font-semibold">{activePage}</h2>
+              <h2 className="text-[15px] font-semibold">{pageTitle}</h2>
               <p className="text-[11px] text-[#778078]">
-                Workspace / {activePage}
+                Workspace / {pageTitle}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             {pendingCount > 0 && (
               <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
                 {pendingCount} pending sync
@@ -314,7 +338,7 @@ export default function AppLayout({
               type="button"
               onClick={handleLogout}
               disabled={loggingOut}
-              className="rounded-lg border border-[#344238] px-3 py-2 text-xs font-medium text-[#c2ccc4] transition hover:border-[#4cce8a] hover:bg-[#17231a] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[#344238] px-2 py-2 text-xs font-medium text-[#c2ccc4] transition hover:border-[#4cce8a] hover:bg-[#17231a] hover:text-white disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"
             >
               {loggingOut ? "Signing out..." : "Log out"}
             </button>
@@ -324,80 +348,83 @@ export default function AppLayout({
         {children}
       </main>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-[#252b26] bg-[#101310] px-1 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] md:hidden">
-        <div className="flex items-center justify-around">
-          {mobileNav.map(([label, href, symbol]) => {
-            const active = pathname === href;
+      {/* Mobile Bottom Navigation: hidden on Home */}
+      {!isMobileLandingPage && (
+        <nav
+          aria-label="Mobile navigation"
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-[#252b26] bg-[#101310] px-1 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] md:hidden"
+        >
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {mobileNav.map(([label, href, symbol]) => {
+              const active = pathname === href;
 
-            return (
-              <Link
-                key={href}
-                href={href}
-                onClick={() => setMobileMoreOpen(false)}
-                aria-current={active ? "page" : undefined}
-                className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg px-1 py-1.5 text-[10px] font-medium ${
-                  active
-                    ? "text-[#55d18f]"
-                    : "text-[#9ca59d]"
-                }`}
-              >
-                <span className="text-lg leading-5">{symbol}</span>
-                {label}
-              </Link>
-            );
-          })}
-
-          <button
-            type="button"
-            aria-expanded={mobileMoreOpen}
-            aria-label="More navigation options"
-            onClick={() => setMobileMoreOpen((value) => !value)}
-            className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg px-1 py-1.5 text-[10px] font-medium ${
-              mobileMoreOpen ||
-              mobileMoreNav.some(([, href]) => pathname === href)
-                ? "text-[#55d18f]"
-                : "text-[#9ca59d]"
-            }`}
-          >
-            <span className="text-lg leading-5">☰</span>
-            More
-          </button>
-        </div>
-
-        {/* More Menu */}
-        {mobileMoreOpen && (
-          <>
-            <button
-              type="button"
-              aria-label="Close navigation menu"
-              onClick={() => setMobileMoreOpen(false)}
-              className="fixed inset-0 bottom-16 z-[-1] cursor-default"
-            />
-
-            <div className="absolute bottom-full right-3 mb-2 w-48 overflow-hidden rounded-xl border border-[#303830] bg-[#151a16] p-2 shadow-2xl">
-              <p className="px-3 pb-2 pt-1 text-[10px] font-semibold tracking-wider text-[#778078]">
-                WORKSPACE
-              </p>
-
-              {mobileMoreNav.map(([label, href]) => (
+              return (
                 <Link
                   key={href}
                   href={href}
                   onClick={() => setMobileMoreOpen(false)}
-                  className={`block rounded-lg px-4 py-3 text-sm ${
-                    pathname === href
-                      ? "bg-[#193b29] text-[#55d18f]"
-                      : "text-[#d0d7d0] hover:bg-[#202720]"
+                  aria-current={active ? "page" : undefined}
+                  className={`flex min-w-[68px] flex-none flex-col items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-medium ${
+                    active ? "text-[#55d18f]" : "text-[#9ca59d]"
                   }`}
                 >
+                  <span className="text-lg leading-5">{symbol}</span>
                   {label}
                 </Link>
-              ))}
-            </div>
-          </>
-        )}
-      </nav>
+              );
+            })}
+
+            <button
+              type="button"
+              aria-expanded={mobileMoreOpen}
+              aria-label="More navigation options"
+              onClick={() => setMobileMoreOpen((value) => !value)}
+              className={`flex min-w-[68px] flex-none flex-col items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-medium ${
+                mobileMoreOpen ||
+                mobileMoreNav.some(([, href]) => pathname === href)
+                  ? "text-[#55d18f]"
+                  : "text-[#9ca59d]"
+              }`}
+            >
+              <span className="text-lg leading-5">☰</span>
+              More
+            </button>
+          </div>
+
+          {/* More Menu */}
+          {mobileMoreOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileMoreOpen(false)}
+                className="fixed inset-0 bottom-16 z-[-1] cursor-default"
+              />
+
+              <div className="absolute bottom-full right-3 mb-2 max-h-[70vh] w-52 overflow-y-auto rounded-xl border border-[#303830] bg-[#151a16] p-2 shadow-2xl">
+                <p className="px-3 pb-2 pt-1 text-[10px] font-semibold tracking-wider text-[#778078]">
+                  MORE MODULES
+                </p>
+
+                {mobileMoreNav.map(([label, href]) => (
+                  <Link
+                    key={href}
+                    href={href}
+                    onClick={() => setMobileMoreOpen(false)}
+                    className={`block rounded-lg px-4 py-3 text-sm ${
+                      pathname === href
+                        ? "bg-[#193b29] text-[#55d18f]"
+                        : "text-[#d0d7d0] hover:bg-[#202720]"
+                    }`}
+                  >
+                    {label}
+                  </Link>
+                ))}
+              </div>
+            </>
+          )}
+        </nav>
+      )}
     </div>
   );
 }
