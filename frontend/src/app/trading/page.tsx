@@ -3,14 +3,25 @@
 
 import { useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import {
+  getTradingBatches,
+  createTradingBatch,
+  createTradingSale,
+  reconcileTradingBatch,
+  updateTradingBatch,
+  type TradingBatch,
+} from "@/lib/trading-api";
 
 type TradingMode = "own-stock" | "without-own-stock";
 
 type Sale = {
   id: number;
+  backendId?: string;
   customer: string;
   carats: number;
   date: string;
+  sellingRate?: number | null;
+  saleProfit?: number | null;
 };
 
 type DirectTradingDeal = {
@@ -43,11 +54,19 @@ type DirectTradingDeal = {
 
 type Batch = {
   id: number;
+  backendId?: string;
   batchNo: string;
   supplier: string;
   originalCarats: number;
   sales: Sale[];
   physicalRemaining: number | null;
+  purchaseRate?: number | null;
+  desiredAdditionalProfitPerCarat?: number | null;
+  revisedCostPricePerCarat?: number | null;
+  suggestedSellingRate?: number | null;
+  cumulativeProfit?: number | null;
+  adjustedRemainingCost?: number | null;
+  discrepancyStatus?: "not_reconciled" | "weight_loss" | "balanced" | "physical_excess";
 };
 
 const STORAGE_KEY = "bizflow.trading.v1";
@@ -55,19 +74,48 @@ const STORAGE_KEY = "bizflow.trading.v1";
 const soldCarats = (batch: Batch) =>
   batch.sales.reduce((sum, sale) => sum + sale.carats, 0);
 
-const availableCarats = (batch: Batch) =>
-  batch.physicalRemaining ??
-  batch.originalCarats - soldCarats(batch);
+const availableCarats = (batch: Batch) => {
+  const unsold = batch.originalCarats - soldCarats(batch);
+  return batch.physicalRemaining === null
+    ? unsold
+    : Math.max(0, Math.min(batch.physicalRemaining, unsold));
+};
 
 const calculatedWeightLoss = (batch: Batch) =>
   batch.physicalRemaining === null
     ? 0
-    : Math.max(
-        0,
-        batch.originalCarats -
-          soldCarats(batch) -
-          batch.physicalRemaining
-      );
+    : batch.originalCarats - soldCarats(batch) - batch.physicalRemaining;
+
+ 
+function mapBackendBatch(remote: TradingBatch): Batch {
+  return {
+    id: Number.isFinite(Number(remote.id)) ? Number(remote.id) : Date.now() + Math.floor(Math.random() * 1000),
+    backendId: remote.id,
+    batchNo: remote.batch_no,
+    supplier: remote.supplier,
+    originalCarats: Number(remote.original_carats),
+    physicalRemaining: remote.physical_remaining === null ? null : Number(remote.physical_remaining),
+    purchaseRate: remote.purchase_rate === null ? null : Number(remote.purchase_rate),
+    desiredAdditionalProfitPerCarat: remote.desired_additional_profit_per_carat === null
+      ? null : Number(remote.desired_additional_profit_per_carat),
+    revisedCostPricePerCarat: remote.revised_cost_price_per_carat === null
+      ? null : Number(remote.revised_cost_price_per_carat),
+    suggestedSellingRate: remote.suggested_selling_rate === null
+      ? null : Number(remote.suggested_selling_rate),
+    cumulativeProfit: remote.cumulative_profit === null ? null : Number(remote.cumulative_profit),
+    adjustedRemainingCost: remote.adjusted_remaining_cost === null ? null : Number(remote.adjusted_remaining_cost),
+    discrepancyStatus: remote.discrepancy_status,
+    sales: remote.sales.map((sale, index) => ({
+      id: index + 1,
+      backendId: sale.id,
+      customer: sale.customer,
+      carats: Number(sale.carats),
+      date: sale.date,
+      sellingRate: sale.selling_rate === null ? null : Number(sale.selling_rate),
+      saleProfit: sale.sale_profit === null ? null : Number(sale.sale_profit),
+    })),
+  };
+}
 
 export default function TradingPage() {
   const [batches, setBatches] = useState<Batch[]>([]);
@@ -99,13 +147,21 @@ export default function TradingPage() {
   const [batchNo, setBatchNo] = useState("");
   const [supplier, setSupplier] = useState("");
   const [purchaseCarats, setPurchaseCarats] = useState("");
+  const [ownPurchaseRate, setOwnPurchaseRate] = useState("");
+  const [desiredAdditionalProfit, setDesiredAdditionalProfit] = useState("");
 
   const [customer, setCustomer] = useState("");
   const [saleCarats, setSaleCarats] = useState("");
+  const [ownSellingRate, setOwnSellingRate] = useState("");
   const [physicalCarats, setPhysicalCarats] = useState("");
+
+  const [editPurchaseRate, setEditPurchaseRate] = useState("");
+  const [editDesiredProfit, setEditDesiredProfit] = useState("");
+  const [savingBatchChanges, setSavingBatchChanges] = useState(false);
 
   const [message, setMessage] = useState("");
   const [storageReady, setStorageReady] = useState(false);
+  const [backendConnected, setBackendConnected] = useState(false);
 
   // Load saved trading data once when the page opens.
   useEffect(() => {
@@ -161,6 +217,46 @@ export default function TradingPage() {
     }
   }, []);
 
+  // Load backend-owned batches and merge them with existing browser records.
+  // Legacy local records are deliberately retained; they are not silently migrated.
+  useEffect(() => {
+    if (!storageReady) return;
+    let cancelled = false;
+
+    async function loadBackendBatches() {
+      try {
+        const remoteBatches = await getTradingBatches();
+        if (cancelled) return;
+
+        setBatches((current) => {
+          const mapped = remoteBatches.map((remote) => {
+            const existing = current.find((batch) => batch.backendId === remote.id);
+            const mappedBatch = mapBackendBatch(remote);
+            return existing ? { ...mappedBatch, id: existing.id } : mappedBatch;
+          });
+          const localOnly = current.filter(
+            (batch) => !batch.backendId && !mapped.some(
+              (remote) => remote.batchNo.toLowerCase() === batch.batchNo.toLowerCase()
+            )
+          );
+          return [...localOnly, ...mapped];
+        });
+        setBackendConnected(true);
+        setMessage(`Trading backend connected. ${remoteBatches.length} backend batch(es) loaded.`);
+      } catch (error) {
+        if (!cancelled) {
+          setBackendConnected(false);
+          setMessage(error instanceof Error
+            ? `Trading backend unavailable: ${error.message}`
+            : "Trading backend unavailable. Existing browser data is still available.");
+        }
+      }
+    }
+
+    loadBackendBatches();
+    return () => { cancelled = true; };
+  }, [storageReady]);
+
   // Save changes only after the initial load has completed.
   useEffect(() => {
     if (!storageReady) return;
@@ -177,6 +273,28 @@ export default function TradingPage() {
 
   const selectedBatch = batches.find((b) => b.id === selectedId);
   const selectedDirectDeal = directDeals.find((deal) => deal.id === selectedDirectDealId);
+
+  // Keep the edit form in sync when the selected backend batch changes.
+  useEffect(() => {
+    if (!selectedBatch) {
+      setEditPurchaseRate("");
+      setEditDesiredProfit("");
+      return;
+    }
+
+    setEditPurchaseRate(
+      selectedBatch.purchaseRate == null ? "" : String(selectedBatch.purchaseRate),
+    );
+    setEditDesiredProfit(
+      selectedBatch.desiredAdditionalProfitPerCarat == null
+        ? ""
+        : String(selectedBatch.desiredAdditionalProfitPerCarat),
+    );
+  }, [
+    selectedBatch?.id,
+    selectedBatch?.purchaseRate,
+    selectedBatch?.desiredAdditionalProfitPerCarat,
+  ]);
 
   function createDirectDeal(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -238,137 +356,206 @@ export default function TradingPage() {
     [batches]
   );
 
-  function createBatch(e: React.FormEvent<HTMLFormElement>) {
+  async function createBatch(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-
     const carats = Number(purchaseCarats);
+    const rate = ownPurchaseRate.trim() === "" ? null : Number(ownPurchaseRate);
+    const desiredProfit = desiredAdditionalProfit.trim() === "" ? null : Number(desiredAdditionalProfit);
 
-    if (
-      !batchNo.trim() ||
-      !supplier.trim() ||
-      !Number.isFinite(carats) ||
-      carats <= 0
-    ) {
+    if (!batchNo.trim() || !supplier.trim() || !Number.isFinite(carats) || carats <= 0) {
       setMessage("Enter a valid batch number, supplier and carat weight.");
       return;
     }
-
-    if (
-      batches.some(
-        (b) =>
-          b.batchNo.toLowerCase() === batchNo.trim().toLowerCase()
-      )
-    ) {
+    if ((rate !== null && (!Number.isFinite(rate) || rate <= 0)) ||
+        (desiredProfit !== null && (!Number.isFinite(desiredProfit) || desiredProfit < 0))) {
+      setMessage("Enter a valid purchase rate and additional profit per carat.");
+      return;
+    }
+    if (!backendConnected) {
+      setMessage("Trading backend is not connected. Reconnect the backend before creating a permanent batch.");
+      return;
+    }
+    if (batches.some((b) => b.batchNo.toLowerCase() === batchNo.trim().toLowerCase())) {
       setMessage("This batch number already exists.");
       return;
     }
 
-    const batch: Batch = {
-      id: Date.now(),
-      batchNo: batchNo.trim(),
-      supplier: supplier.trim(),
-      originalCarats: carats,
-      sales: [],
-      physicalRemaining: null,
-    };
-
-    setBatches((current) => [...current, batch]);
-    setSelectedId(batch.id);
-
-    setBatchNo("");
-    setSupplier("");
-    setPurchaseCarats("");
-    setMessage("Purchase batch created.");
+    const id = crypto.randomUUID();
+    try {
+      const created = await createTradingBatch({
+        id,
+        batch_no: batchNo.trim(),
+        supplier: supplier.trim(),
+        original_carats: carats,
+        purchase_rate: rate,
+        desired_additional_profit_per_carat: desiredProfit,
+      });
+      const batch = mapBackendBatch(created);
+      setBatches((current) => [...current, batch]);
+      setSelectedId(batch.id);
+      setBatchNo("");
+      setSupplier("");
+      setPurchaseCarats("");
+      setOwnPurchaseRate("");
+      setDesiredAdditionalProfit("");
+      setMessage("Purchase batch saved to the BizFlow backend.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not create the backend batch.");
+    }
   }
 
-  function addSale(e: React.FormEvent<HTMLFormElement>) {
+  async function saveBatchChanges(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
-    const carats = Number(saleCarats);
-
-    if (
-      !selectedBatch ||
-      !customer.trim() ||
-      !Number.isFinite(carats) ||
-      carats <= 0
-    ) {
-      setMessage("Enter a valid customer and sale weight.");
+    if (!selectedBatch?.backendId) {
+      setMessage("Only backend-linked batches can be edited. Older browser-only records remain unchanged.");
       return;
     }
 
+    const nextPurchaseRate =
+      editPurchaseRate.trim() === "" ? null : Number(editPurchaseRate);
+    const nextDesiredProfit =
+      editDesiredProfit.trim() === "" ? null : Number(editDesiredProfit);
+
+    if (
+      (nextPurchaseRate !== null &&
+        (!Number.isFinite(nextPurchaseRate) || nextPurchaseRate <= 0)) ||
+      (nextDesiredProfit !== null &&
+        (!Number.isFinite(nextDesiredProfit) || nextDesiredProfit < 0))
+    ) {
+      setMessage("Enter a valid purchase rate and additional profit per carat.");
+      return;
+    }
+
+    const hasSales = soldCarats(selectedBatch) > 0;
+    if (
+      hasSales &&
+      nextPurchaseRate !== selectedBatch.purchaseRate
+    ) {
+      setMessage("Purchase rate cannot be changed after the first sale. Desired additional profit remains editable.");
+      return;
+    }
+
+    const payload: {
+      purchase_rate?: number | null;
+      desired_additional_profit_per_carat?: number | null;
+    } = {};
+
+    if (nextPurchaseRate !== selectedBatch.purchaseRate) {
+      payload.purchase_rate = nextPurchaseRate;
+    }
+
+    if (
+      nextDesiredProfit !== selectedBatch.desiredAdditionalProfitPerCarat
+    ) {
+      payload.desired_additional_profit_per_carat = nextDesiredProfit;
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setMessage("There are no changes to save.");
+      return;
+    }
+
+    setSavingBatchChanges(true);
+    try {
+      const updated = await updateTradingBatch(selectedBatch.backendId, payload);
+      const mapped = mapBackendBatch(updated);
+
+      setBatches((current) =>
+        current.map((batch) =>
+          batch.id === selectedBatch.id
+            ? { ...mapped, id: selectedBatch.id }
+            : batch,
+        ),
+      );
+
+      setMessage("Batch pricing settings updated. Cost price and suggested selling rate have been recalculated.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Could not update batch pricing settings.",
+      );
+    } finally {
+      setSavingBatchChanges(false);
+    }
+  }
+
+  async function addSale(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const carats = Number(saleCarats);
+    const rate = ownSellingRate.trim() === "" ? null : Number(ownSellingRate);
+
+    if (!selectedBatch || !customer.trim() || !Number.isFinite(carats) || carats <= 0) {
+      setMessage("Enter a valid customer and sale weight.");
+      return;
+    }
+    if (rate !== null && (!Number.isFinite(rate) || rate <= 0)) {
+      setMessage("Enter a valid selling rate.");
+      return;
+    }
+    if (!selectedBatch.backendId) {
+      setMessage("This is an older browser-only batch. It has been preserved, but backend sales require a backend-linked batch. Do not delete the old record.");
+      return;
+    }
     if (carats > availableCarats(selectedBatch) + 0.000001) {
       setMessage("Sale exceeds the available carats in this batch.");
       return;
     }
+    if (selectedBatch.purchaseRate != null && rate == null) {
+      setMessage("Selling rate is required because this batch has a purchase rate.");
+      return;
+    }
 
-    const sale: Sale = {
-      id: Date.now(),
-      customer: customer.trim(),
-      carats,
-      date: new Date().toLocaleDateString("en-IN"),
-    };
-
-    setBatches((current) =>
-      current.map((batch) =>
-        batch.id === selectedBatch.id
-          ? {
-              ...batch,
-              sales: [...batch.sales, sale],
-              physicalRemaining:
-                batch.physicalRemaining === null
-                  ? null
-                  : batch.physicalRemaining - carats,
-            }
-          : batch
-      )
-    );
-
-    setCustomer("");
-    setSaleCarats("");
-    setMessage("Sale recorded successfully.");
+    const id = crypto.randomUUID();
+    try {
+      const updated = await createTradingSale(selectedBatch.backendId, {
+        id,
+        customer: customer.trim(),
+        carats,
+        selling_rate: rate,
+        date: new Date().toISOString().slice(0, 10),
+      });
+      const mapped = mapBackendBatch(updated);
+      setBatches((current) => current.map((batch) =>
+        batch.id === selectedBatch.id ? { ...mapped, id: selectedBatch.id } : batch
+      ));
+      setCustomer("");
+      setSaleCarats("");
+      setOwnSellingRate("");
+      setMessage("Sale saved to the backend. Batch pricing has been recalculated.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not save the sale.");
+    }
   }
 
-  function reconcilePhysicalStock(
-    e: React.FormEvent<HTMLFormElement>
-  ) {
+  async function reconcilePhysicalStock(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-
     const physical = Number(physicalCarats);
-
-    if (
-      !selectedBatch ||
-      physicalCarats.trim() === "" ||
-      !Number.isFinite(physical) ||
-      physical < 0
-    ) {
+    if (!selectedBatch || physicalCarats.trim() === "" || !Number.isFinite(physical) || physical < 0) {
       setMessage("Enter a valid physical remaining weight.");
       return;
     }
-
-    const unsold =
-      selectedBatch.originalCarats - soldCarats(selectedBatch);
-
-    if (physical > unsold + 0.000001) {
-      setMessage(
-        "Physical remaining weight cannot exceed the unsold weight."
-      );
+    if (!selectedBatch.backendId) {
+      setMessage("This older batch exists only in browser storage. Its data is preserved; backend reconciliation requires a backend-linked batch.");
       return;
     }
-
-    const loss = Math.max(0, unsold - physical);
-
-    setBatches((current) =>
-      current.map((batch) =>
-        batch.id === selectedBatch.id
-          ? { ...batch, physicalRemaining: physical }
-          : batch
-      )
-    );
-
-    setPhysicalCarats("");
-    setMessage(
-      `Reconciliation complete. Calculated weight loss: ${loss.toFixed(3)} cts.`
-    );
+    try {
+      const updated = await reconcileTradingBatch(selectedBatch.backendId, physical);
+      const mapped = mapBackendBatch(updated);
+      setBatches((current) => current.map((batch) =>
+        batch.id === selectedBatch.id ? { ...mapped, id: selectedBatch.id } : batch
+      ));
+      setPhysicalCarats("");
+      const discrepancy = updated.weight_loss ?? 0;
+      setMessage(discrepancy > 0
+        ? `Reconciliation saved. Weight loss: ${Number(discrepancy).toFixed(3)} cts.`
+        : discrepancy < 0
+          ? `Reconciliation saved. Physical excess: ${Math.abs(Number(discrepancy)).toFixed(3)} cts. Please review.`
+          : "Reconciliation saved. Stock is balanced.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not reconcile physical stock.");
+    }
   }
 
   const cardClass =
@@ -400,10 +587,15 @@ export default function TradingPage() {
           </div>
 
           <span className="rounded-lg border border-[#303831] px-3 py-2 text-xs text-[#8e988f]">
-            Frontend prototype
+            {backendConnected ? "Backend connected" : "Backend offline"}
           </span>
         </div>
 
+        {!backendConnected && storageReady && (
+          <div className="mb-4 rounded-lg border border-[#725c2b] bg-[#211c10] px-4 py-3 text-xs text-[#d9c58d]">
+            Backend is offline. Existing browser records remain available, but new Own Stock batches, sales and reconciliations require a backend connection. Older browser-only batches are not automatically migrated.
+          </div>
+        )}
         {message && (
           <div className="mb-5 flex items-center justify-between rounded-lg border border-[#303831] bg-[#151a16] px-4 py-3 text-sm text-[#8bd4a8]">
             {message}
@@ -510,9 +702,24 @@ export default function TradingPage() {
               />
             </label>
 
+            <label className="mt-4 block text-xs text-[#aab3aa]">
+              Purchase Rate (₹/ct)
+              <input className={inputClass} type="number" min="0.01" step="0.01"
+                value={ownPurchaseRate} onChange={(e) => setOwnPurchaseRate(e.target.value)}
+                placeholder="e.g. 100.00" />
+            </label>
+
+            <label className="mt-4 block text-xs text-[#aab3aa]">
+              Desired Additional Profit (₹/ct)
+              <input className={inputClass} type="number" min="0" step="0.01"
+                value={desiredAdditionalProfit} onChange={(e) => setDesiredAdditionalProfit(e.target.value)}
+                placeholder="e.g. 10.00" />
+            </label>
+
             <button
               className={`${buttonClass} mt-5 w-full`}
               type="submit"
+              disabled={!backendConnected}
             >
               Create Purchase Batch
             </button>
@@ -547,6 +754,7 @@ export default function TradingPage() {
             </label>
 
             {selectedBatch ? (
+              <>
               <div className="mt-5 grid grid-cols-2 gap-4">
                 <div>
                   <p className="text-xs text-[#7e887f]">
@@ -584,6 +792,72 @@ export default function TradingPage() {
                   </p>
                 </div>
               </div>
+              <div className="mt-5 rounded-lg border border-[#303831] bg-[#0d100e] p-4">
+                <h3 className="text-sm font-semibold">Dynamic Cost & Selling Rate</h3>
+                <div className="mt-3 grid grid-cols-2 gap-4 text-sm">
+                  <div><p className="text-xs text-[#7e887f]">Original purchase rate</p><p className="mt-1"> {selectedBatch.purchaseRate == null ? "Not set" : `₹${selectedBatch.purchaseRate.toFixed(2)}/ct`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Cumulative profit</p><p className="mt-1">{selectedBatch.cumulativeProfit == null ? "Unavailable" : `₹${selectedBatch.cumulativeProfit.toFixed(2)}`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Adjusted remaining cost</p><p className="mt-1">{selectedBatch.adjustedRemainingCost == null ? "Unavailable" : `₹${selectedBatch.adjustedRemainingCost.toFixed(2)}`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Revised cost price</p><p className="mt-1">{selectedBatch.revisedCostPricePerCarat == null ? "Unavailable" : `₹${selectedBatch.revisedCostPricePerCarat.toFixed(2)}/ct`}</p></div>
+                  <div className="col-span-2"><p className="text-xs text-[#7e887f]">Suggested selling rate</p><p className="mt-1 text-xl font-semibold text-[#70d59a]">{selectedBatch.suggestedSellingRate == null ? "Set purchase rate and desired profit to calculate" : `₹${selectedBatch.suggestedSellingRate.toFixed(2)}/ct`}</p></div>
+                </div>
+              </div>
+
+              <form
+                onSubmit={saveBatchChanges}
+                className="mt-5 rounded-lg border border-[#303831] bg-[#0d100e] p-4"
+              >
+                <h3 className="text-sm font-semibold">Edit Batch Pricing</h3>
+                <p className="mt-1 text-xs text-[#7e887f]">
+                  Update the target profit at any time. The original purchase rate is locked after the first sale.
+                </p>
+
+                <label className="mt-4 block text-xs text-[#aab3aa]">
+                  Purchase Rate (₹/ct)
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={editPurchaseRate}
+                    onChange={(e) => setEditPurchaseRate(e.target.value)}
+                    disabled={
+                      !selectedBatch.backendId ||
+                      soldCarats(selectedBatch) > 0 ||
+                      savingBatchChanges
+                    }
+                    placeholder="e.g. 100.00"
+                  />
+                </label>
+                {soldCarats(selectedBatch) > 0 && (
+                  <p className="mt-1 text-xs text-[#e5c46c]">
+                    Purchase rate is locked because this batch already has sales.
+                  </p>
+                )}
+
+                <label className="mt-4 block text-xs text-[#aab3aa]">
+                  Desired Additional Profit (₹/ct)
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editDesiredProfit}
+                    onChange={(e) => setEditDesiredProfit(e.target.value)}
+                    disabled={!selectedBatch.backendId || savingBatchChanges}
+                    placeholder="e.g. 10.00"
+                  />
+                </label>
+
+                <button
+                  className={`${buttonClass} mt-4 w-full`}
+                  type="submit"
+                  disabled={!selectedBatch.backendId || !backendConnected || savingBatchChanges}
+                >
+                  {savingBatchChanges ? "Saving Changes..." : "Save Pricing Changes"}
+                </button>
+              </form>
+              </>
             ) : (
               <p className="mt-6 text-sm text-[#788279]">
                 Create or select a batch to get started.
@@ -630,10 +904,17 @@ export default function TradingPage() {
               />
             </label>
 
+            <label className="mt-4 block text-xs text-[#aab3aa]">
+              Selling Rate (₹/ct)
+              <input className={inputClass} type="number" min="0.01" step="0.01"
+                value={ownSellingRate} onChange={(e) => setOwnSellingRate(e.target.value)}
+                placeholder="e.g. 125.00" />
+            </label>
+
             <button
               className={`${buttonClass} mt-5 w-full`}
               type="submit"
-              disabled={!selectedBatch}
+              disabled={!selectedBatch || !selectedBatch.backendId || !backendConnected}
             >
               Record Sale
             </button>
@@ -658,12 +939,6 @@ export default function TradingPage() {
                 type="number"
                 min="0"
                 step="0.001"
-                max={
-                  selectedBatch
-                    ? selectedBatch.originalCarats -
-                      soldCarats(selectedBatch)
-                    : undefined
-                }
                 value={physicalCarats}
                 onChange={(e) => setPhysicalCarats(e.target.value)}
                 placeholder="Enter physically measured carats"
@@ -701,12 +976,9 @@ export default function TradingPage() {
                     {physicalCarats !== "" &&
                     Number.isFinite(Number(physicalCarats)) &&
                     Number(physicalCarats) >= 0
-                      ? Math.max(
-                          0,
-                          selectedBatch.originalCarats -
+                      ? (selectedBatch.originalCarats -
                             soldCarats(selectedBatch) -
-                            Number(physicalCarats)
-                        ).toFixed(3)
+                            Number(physicalCarats)).toFixed(3)
                       : calculatedWeightLoss(selectedBatch).toFixed(3)}{" "}
                     cts
                   </span>
@@ -809,6 +1081,8 @@ export default function TradingPage() {
                     <th className="px-3 py-3">Customer</th>
                     <th className="px-3 py-3">Date</th>
                     <th className="px-3 py-3">Carats Sold</th>
+                    <th className="px-3 py-3">Selling Rate</th>
+                    <th className="px-3 py-3">Sale Profit</th>
                   </tr>
                 </thead>
 
@@ -820,16 +1094,16 @@ export default function TradingPage() {
                     >
                       <td className="px-3 py-3">{sale.customer}</td>
                       <td className="px-3 py-3">{sale.date}</td>
-                      <td className="px-3 py-3">
-                        {sale.carats.toFixed(3)} cts
-                      </td>
+                      <td className="px-3 py-3">{sale.carats.toFixed(3)} cts</td>
+                      <td className="px-3 py-3">{sale.sellingRate == null ? "—" : `₹${sale.sellingRate.toFixed(2)}/ct`}</td>
+                      <td className="px-3 py-3">{sale.saleProfit == null ? "—" : `₹${sale.saleProfit.toFixed(2)}`}</td>
                     </tr>
                   ))}
 
                   {selectedBatch.sales.length === 0 && (
                     <tr>
                       <td
-                        colSpan={3}
+                        colSpan={5}
                         className="py-6 text-center text-[#788279]"
                       >
                         No sales recorded for this batch.
