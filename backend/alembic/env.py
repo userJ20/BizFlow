@@ -11,7 +11,10 @@ from app.models import (
     Supplier,
     Account,
     Obligation,
+    AmountChange,
+    BrokerageDeal,
     DueDateChange,
+    Entry,
     Payment,
 )
 config = context.config

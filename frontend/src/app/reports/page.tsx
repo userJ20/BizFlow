@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import { api, FIN } from "@/lib/api";
+import { downloadCsv, money as formatMoney, toIsoDate } from "@/lib/format";
 
 type Data = Record<string, unknown>;
 type PartyEntry = { debit: number; credit: number; date: string; kind: string };
@@ -18,15 +20,37 @@ const STORAGE = {
 };
 const card = "rounded-xl border border-[#252b26] bg-[#111512] p-5";
 const muted = "text-sm text-[#98a49b]";
-const money = (n: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(Number.isFinite(n) ? n : 0);
+const money = formatMoney;
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v)) ? Number(v) : 0;
 const text = (v: unknown, fallback = "") => typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : fallback;
 const object = (v: unknown): Data => v && typeof v === "object" && !Array.isArray(v) ? v as Data : {};
 const list = (v: unknown): Data[] => Array.isArray(v) ? v.filter((x): x is Data => !!x && typeof x === "object" && !Array.isArray(x)) : [];
-const date = (v: unknown) => text(v, "");
+const date = (v: unknown) => toIsoDate(v) || text(v, "");
 function read(key: string): Data {
-  try { return object(JSON.parse(localStorage.getItem(key) || "{}")); } catch { return {}; }
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+    // An older Other Profits version saved a bare array of investments.
+    return Array.isArray(parsed) ? { investments: parsed } : object(parsed);
+  } catch { return {}; }
 }
+
+/** Older Brokerage-page deals that were already moved into the database must not be counted twice. */
+function withoutImportedDeals(brokerage: Data): Data {
+  let imported: unknown[] = [];
+  try { imported = JSON.parse(localStorage.getItem("bizflow.brokerage.imported.v1") || "[]"); } catch { /* none */ }
+  if (!Array.isArray(imported) || !imported.length) return brokerage;
+  const done = new Set(imported.map(String));
+  const receipts = Object.fromEntries(Object.entries(object(brokerage.receipts)).filter(([id]) => !done.has(id)));
+  return { ...brokerage, deals: list(brokerage.deals).filter((d) => !done.has(String(d.id))), receipts };
+}
+
+type DbSummary = {
+  receivable: { outstanding: string; overdue: string; open_count: number; overdue_count: number };
+  payable: { outstanding: string; overdue: string; open_count: number; overdue_count: number };
+  brokerage: { earned: string; received: string; outstanding: string };
+  cash_total: string; bank_total: string;
+  accounts: { id: string; name: string; kind: string; balance: string }[];
+};
 function partyRows(root: Data, field: "customers" | "suppliers"): Party[] {
   return list(root[field]).map((p, i) => {
     const entries = list(p.entries).map((e) => ({
@@ -51,17 +75,27 @@ export default function FinancialReportsPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [report, setReport] = useState("Overview");
+  const [db, setDb] = useState<DbSummary | null>(null);
+  const [dbError, setDbError] = useState("");
 
   useEffect(() => {
-    setData({
-      customers: read(STORAGE.customers),
-      suppliers: read(STORAGE.suppliers),
-      trading: read(STORAGE.trading),
-      brokerage: read(STORAGE.brokerage),
-      jewellery: read(STORAGE.jewellery),
-      other: read(STORAGE.other),
+    let live = true;
+    queueMicrotask(() => {
+      if (!live) return;
+      setData({
+        customers: read(STORAGE.customers),
+        suppliers: read(STORAGE.suppliers),
+        trading: read(STORAGE.trading),
+        brokerage: withoutImportedDeals(read(STORAGE.brokerage)),
+        jewellery: read(STORAGE.jewellery),
+        other: read(STORAGE.other),
+      });
+      setReady(true);
     });
-    setReady(true);
+    api<DbSummary>(`${FIN}/summary`)
+      .then((d) => { if (live) { setDb(d); setDbError(""); } })
+      .catch((e) => { if (live) setDbError((e as Error).message); });
+    return () => { live = false; };
   }, []);
 
   const customers = useMemo(() => partyRows(data.customers ?? {}, "customers"), [data]);
@@ -160,19 +194,13 @@ export default function FinancialReportsPage() {
   }), [rows, from, to, period]);
 
   function exportCsv() {
-    const header = ["Date", "Module", "Description", "Amount (INR)", "Classification"];
-    const lines = [header, ...filteredRows.map(r => [r.date, r.module, r.description, String(r.amount), r.classification])];
-    const csv = lines.map(line => line.map(value => `"${String(value).replace(/"/g, '""')}"`).join(",")).join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "bizflow-financial-report.csv";
-    anchor.click();
-    URL.revokeObjectURL(url);
+    downloadCsv("bizflow-financial-report.csv", [
+      ["Date", "Module", "Description", "Amount (INR)", "Classification"],
+      ...filteredRows.map(r => [r.date, r.module, r.description, r.amount, r.classification]),
+    ]);
   }
 
-  const tabs = ["Overview", "Receivables & Payables", "Brokerage", "Jewellery", "Trading & Weight Loss", "Other Profits", "Activity Register"];
+  const tabs = ["Overview", "Accounts & Payments", "Receivables & Payables", "Brokerage", "Jewellery", "Trading & Weight Loss", "Other Profits", "Activity Register"];
   if (!ready) return <AppLayout><main className="p-8 text-sm text-[#9aa69c]">Loading financial reports…</main></AppLayout>;
 
   return (
@@ -195,7 +223,7 @@ export default function FinancialReportsPage() {
           <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Stat label="Customer receivables" value={money(metrics.receivables)} detail="Positive customer ledger balances" />
             <Stat label="Supplier payables" value={money(metrics.payables)} detail="Positive supplier ledger balances" />
-            <Stat label="Brokerage outstanding" value={money(metrics.brokerageOutstanding)} detail="Earned less recorded receipts" />
+            <Stat label="Brokerage outstanding" value={money(metrics.brokerageOutstanding + num(db?.brokerage.outstanding))} detail="Database plus older browser-only deals" />
             <Stat label="External investment income" value={money(metrics.investmentIncome)} detail="Excludes principal returned" />
           </section>
           <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -205,6 +233,28 @@ export default function FinancialReportsPage() {
             <Stat label="Known weight loss" value={`${metrics.knownWeightLoss.toFixed(2)} ct`} detail="Only batches with physical remaining recorded" />
           </section>
         </>}
+
+        {report === "Accounts & Payments" && <section className={card}>
+          <h2 className="text-lg font-semibold">Accounts and payments (database)</h2>
+          <p className={`mt-1 ${muted}`}>Exact figures from Payments, Cash Book and Bank Book.</p>
+          {dbError && <p role="alert" className="mt-3 text-sm text-[#d7bc82]">{dbError}</p>}
+          {db && <>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <Stat label="Cash in hand" value={money(num(db.cash_total))} />
+              <Stat label="Bank balance" value={money(num(db.bank_total))} />
+              <Stat label="To receive" value={money(num(db.receivable.outstanding))} detail={`${money(num(db.receivable.overdue))} overdue`} />
+              <Stat label="To pay" value={money(num(db.payable.outstanding))} detail={`${money(num(db.payable.overdue))} overdue`} />
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-3">
+              <Stat label="Brokerage earned" value={money(num(db.brokerage.earned))} />
+              <Stat label="Brokerage received" value={money(num(db.brokerage.received))} />
+              <Stat label="Brokerage still due" value={money(num(db.brokerage.outstanding))} />
+            </div>
+            <h3 className="mb-2 mt-6 font-medium">Accounts</h3>
+            {db.accounts.length ? db.accounts.map(a => <div key={a.id} className="flex justify-between border-b border-[#252b26] py-3 text-sm"><span>{a.name} <span className="text-xs text-[#78857c]">({a.kind})</span></span><span>{money(num(a.balance))}</span></div>) : <p className={muted}>No accounts yet.</p>}
+          </>}
+          {!db && !dbError && <p className={`mt-3 ${muted}`}>Loading…</p>}
+        </section>}
 
         {report === "Receivables & Payables" && <section className={card}>
           <h2 className="text-lg font-semibold">Party balances</h2>
@@ -218,9 +268,18 @@ export default function FinancialReportsPage() {
 
         {report === "Brokerage" && <section className={card}>
           <h2 className="text-lg font-semibold">Brokerage performance</h2>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3"><Stat label="Deals" value={String(metrics.dealCount)} /><Stat label="Earned" value={money(metrics.brokerageEarned)} /><Stat label="Received" value={money(metrics.brokerageReceived)} /></div>
-          <p className="mt-4 text-sm text-[#c8d1ca]">Outstanding: <strong>{money(metrics.brokerageOutstanding)}</strong></p>
-          <p className="mt-2 text-xs text-[#9aa69c]">Receipt history is recorded separately by deal. The module does not capture receipt payment method, so receipts cannot be allocated reliably to Cash Book or Bank Book.</p>
+          <p className={`mt-1 ${muted}`}>Deals saved in the database, including cash and bank receipts. For a date range and a route breakdown, open Brokerage, then Report.</p>
+          {dbError && <p role="alert" className="mt-3 text-sm text-[#d7bc82]">{dbError}</p>}
+          {db && <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            <Stat label="Earned" value={money(num(db.brokerage.earned))} />
+            <Stat label="Received" value={money(num(db.brokerage.received))} />
+            <Stat label="Still due" value={money(num(db.brokerage.outstanding))} />
+          </div>}
+          {metrics.dealCount > 0 && <div className="mt-6 border-t border-[#252b26] pt-4">
+            <h3 className="font-medium">Older deals saved only in this browser</h3>
+            <p className={`mt-1 ${muted}`}>Not yet imported. Use the import panel on the Brokerage page to move them into the database.</p>
+            <div className="mt-3 grid gap-4 sm:grid-cols-3"><Stat label="Deals" value={String(metrics.dealCount)} /><Stat label="Earned" value={money(metrics.brokerageEarned)} /><Stat label="Outstanding" value={money(metrics.brokerageOutstanding)} /></div>
+          </div>}
         </section>}
 
         {report === "Jewellery" && <section className={card}>
@@ -259,7 +318,7 @@ export default function FinancialReportsPage() {
               <input type="date" value={to} onChange={e => { setTo(e.target.value); setPeriod("all"); }} className="rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm" />
             </div>
           </div>
-          <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead className="border-b border-[#303831] text-xs uppercase text-[#9aa69c]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Module</th><th className="px-3 py-3">Description</th><th className="px-3 py-3">Classification</th><th className="px-3 py-3 text-right">Amount</th></tr></thead><tbody className="divide-y divide-[#252b26]">{filteredRows.map(r => <tr key={r.id}><td className="whitespace-nowrap px-3 py-3">{r.date || "—"}</td><td className="px-3 py-3">{r.module}</td><td className="px-3 py-3">{r.description}</td><td className="px-3 py-3 text-[#9aa69c]">{r.classification}</td><td className="whitespace-nowrap px-3 py-3 text-right">{money(r.amount)}</td></tr>)}</tbody></table></div>
+          <div className="mt-4 overflow-x-auto"><table className="w-full min-w-212.5 text-left text-sm"><thead className="border-b border-[#303831] text-xs uppercase text-[#9aa69c]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Module</th><th className="px-3 py-3">Description</th><th className="px-3 py-3">Classification</th><th className="px-3 py-3 text-right">Amount</th></tr></thead><tbody className="divide-y divide-[#252b26]">{filteredRows.map(r => <tr key={r.id}><td className="whitespace-nowrap px-3 py-3">{r.date || "—"}</td><td className="px-3 py-3">{r.module}</td><td className="px-3 py-3">{r.description}</td><td className="px-3 py-3 text-[#9aa69c]">{r.classification}</td><td className="whitespace-nowrap px-3 py-3 text-right">{money(r.amount)}</td></tr>)}</tbody></table></div>
           <p className="mt-3 text-xs text-[#9aa69c]">{filteredRows.length} activity record(s). Date filters apply to records with a saved date.</p>
         </section>}
 
@@ -267,7 +326,7 @@ export default function FinancialReportsPage() {
           <p className="text-sm font-medium text-[#e8d7a9]">Important reporting limitations</p>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-[#c9bea0]">
             <li>This report reads existing browser storage only. It does not write to or modify source module records.</li>
-            <li>Cash Book and Bank Book balances are not added here because their saved schema and imported movements are not yet a unified accounting journal.</li>
+            <li>Cash Book, Bank Book, receivables, payables and brokerage held in the database are on the “Accounts &amp; Payments” tab. The other tabs read records saved in this browser by the older pages, so the two sets are not added together.</li>
             <li>Trading batch purchase/sale money values are not reported as revenue or expenses because own-stock sale records store carats and dates, not actual payment values.</li>
             <li>Jewellery purchase/sale values are operational values; actual payments and partial receipts are not fully captured.</li>
             <li>Brokerage earned and brokerage receipts are shown separately. Receipts lack payment method.</li>

@@ -5,16 +5,11 @@ from app.models.supplier import Supplier
 from app.modules.finance.models import (
     Account,
     Obligation,
+    AmountChange,
+    BrokerageDeal,
     DueDateChange,
+    Entry,
     Payment,
-)
-
-from app.modules.trading.models import (
-    StockBatch,
-    StockSale,
-    DirectTradingDeal,
-    DirectTradingPurchase,
-    DirectTradingSale,
 )
 
 __all__ = [
@@ -23,11 +18,9 @@ __all__ = [
     "Supplier",
     "Account",
     "Obligation",
+    "AmountChange",
+    "BrokerageDeal",
     "DueDateChange",
+    "Entry",
     "Payment",
-    "StockBatch",
-    "StockSale",
-    "DirectTradingDeal",
-    "DirectTradingPurchase",
-    "DirectTradingSale",
 ]

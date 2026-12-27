@@ -1,4 +1,6 @@
 
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -7,9 +9,18 @@ from app.core.config import settings
 from app.modules.auth.router import router as auth_router
 from app.modules.customers.router import router as customers_router
 from app.modules.suppliers.router import router as suppliers_router
+from app.modules.finance.brokerage import router as brokerage_router
 from app.modules.finance.router import router as finance_router
-from app.modules.trading.router import router as trading_router
 
+
+logger = logging.getLogger("bizflow")
+
+if settings.session_secret.get_secret_value().startswith("bizflow-local-development") or \
+        len(settings.session_secret.get_secret_value()) < 32:
+    logger.warning(
+        "SESSION_SECRET is weak or still the default. Set a long random value in backend/.env "
+        "(python -c \"import secrets; print(secrets.token_urlsafe(48))\")."
+    )
 
 app = FastAPI(
     title="BizFlow API",
@@ -37,7 +48,7 @@ app.include_router(auth_router)
 app.include_router(customers_router)
 app.include_router(suppliers_router)
 app.include_router(finance_router)
-app.include_router(trading_router)
+app.include_router(brokerage_router)
 
 
 @app.get("/health")
