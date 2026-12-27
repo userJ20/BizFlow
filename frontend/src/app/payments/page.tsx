@@ -17,6 +17,9 @@ type Obligation = {
   status: string;
   due_date: string | null;
   reminder: string | null;
+  currency?: string;
+  exchange_rate?: string | number | null;
+  foreign_amount?: string | number | null;
 };
 
 type Account = {
@@ -633,6 +636,11 @@ export default function PaymentsPage() {
                             <p className="text-xs text-[#879188]">Total brokerage</p>
                             <p className="mt-1 text-sm font-semibold text-[#f0f2ee]">
                               {money(ob.amount)}
+                              {ob.currency === "USD" && ob.foreign_amount && (
+                                <span className="ml-1.5 text-xs font-normal text-neutral-400">
+                                  (${Number(ob.foreign_amount).toFixed(2)} @ ₹{ob.exchange_rate})
+                                </span>
+                              )}
                             </p>
                           </div>
                           <div>

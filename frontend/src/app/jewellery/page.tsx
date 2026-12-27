@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import PartySelect from "@/components/PartySelect";
+import GoldQualitySelect from "@/components/GoldQualitySelect";
 import { api, ApiError } from "@/lib/api";
 
 type PurchaseType = "Diamond" | "Gold" | "Labour";
@@ -101,6 +103,8 @@ export default function JewelleryPage() {
   const [purchaseDate, setPurchaseDate] = useState("");
   const [purchaseDueDate, setPurchaseDueDate] = useState("");
   const [supplier, setSupplier] = useState("");
+  const [supplierId, setSupplierId] = useState<string | null>(null);
+  const [goldQuality, setGoldQuality] = useState("22K (916)");
   const [pieces, setPieces] = useState("");
   const [purchaseQuantity, setPurchaseQuantity] = useState("");
   const [quality, setQuality] = useState("");
@@ -122,6 +126,7 @@ export default function JewelleryPage() {
   // Sale form
   const [saleProductId, setSaleProductId] = useState("");
   const [customer, setCustomer] = useState("");
+  const [customerId, setCustomerId] = useState<string | null>(null);
   const [sellingPrice, setSellingPrice] = useState("");
   const [saleDate, setSaleDate] = useState("");
   const [saleDueDate, setSaleDueDate] = useState("");
@@ -566,16 +571,27 @@ export default function JewelleryPage() {
                 </label>
               </div>
 
-              <label className={labelClass}>
-                Supplier / Party
-                <input
-                  className={inputClass}
-                  value={supplier}
-                  onChange={(event) => setSupplier(event.target.value)}
-                  placeholder="Supplier or karigar name"
+              <PartySelect
+                kind="supplier"
+                label="Supplier / Party"
+                valueId={supplierId}
+                valueName={supplier}
+                onChange={(id, name) => {
+                  setSupplierId(id);
+                  setSupplier(name);
+                }}
+                placeholder="Supplier or karigar name"
+                required
+              />
+
+              {purchaseType === "Gold" && (
+                <GoldQualitySelect
+                  label="Gold Quality / Purity"
+                  value={goldQuality}
+                  onChange={setGoldQuality}
                   required
                 />
-              </label>
+              )}
 
               {purchaseType === "Diamond" && (
                 <label className={labelClass}>
@@ -1016,16 +1032,18 @@ export default function JewelleryPage() {
                   ))}
                 </select>
               </label>
-              <label className={labelClass}>
-                Customer
-                <input
-                  className={inputClass}
-                  value={customer}
-                  onChange={(event) => setCustomer(event.target.value)}
-                  placeholder="Customer name"
-                  required
-                />
-              </label>
+              <PartySelect
+                kind="customer"
+                label="Customer"
+                valueId={customerId}
+                valueName={customer}
+                onChange={(id, name) => {
+                  setCustomerId(id);
+                  setCustomer(name);
+                }}
+                placeholder="Customer name"
+                required
+              />
               <label className={labelClass}>
                 Selling Price (₹)
                 <input

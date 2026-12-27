@@ -4,6 +4,7 @@ from datetime import date as DateValue
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKey,
@@ -84,6 +85,20 @@ class StockBatch(Base):
     finance_obligation_id: Mapped[uuid.UUID | None] = mapped_column(
         nullable=True,
     )
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("suppliers.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    stone_category: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    entry_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    foreign_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    deal_date: Mapped[DateValue | None] = mapped_column(Date, nullable=True)
+    due_date: Mapped[DateValue | None] = mapped_column(Date, nullable=True)
+    payment_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stone_items_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class StockSale(Base):
@@ -141,6 +156,20 @@ class StockSale(Base):
     finance_obligation_id: Mapped[uuid.UUID | None] = mapped_column(
         nullable=True,
     )
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    stone_category: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    entry_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    foreign_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    deal_date: Mapped[DateValue | None] = mapped_column(Date, nullable=True)
+    due_date: Mapped[DateValue | None] = mapped_column(Date, nullable=True)
+    payment_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stone_items_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class DirectTradingDeal(Base):
@@ -233,6 +262,36 @@ class DirectTradingPurchase(Base):
     finance_obligation_id: Mapped[uuid.UUID | None] = mapped_column(
         nullable=True,
     )
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    foreign_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    has_broker: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    broker_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    broker_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 4), nullable=True)
+    broker_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    broker_payer: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    broker_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    broker_obligation_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("suppliers.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    foreign_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    has_broker: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    broker_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    broker_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 4), nullable=True)
+    broker_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    broker_payer: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    broker_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    broker_obligation_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
 
 
 class DirectTradingSale(Base):
@@ -290,3 +349,18 @@ class DirectTradingSale(Base):
     finance_obligation_id: Mapped[uuid.UUID | None] = mapped_column(
         nullable=True,
     )
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    foreign_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    has_broker: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    broker_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    broker_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 4), nullable=True)
+    broker_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    broker_payer: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    broker_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    broker_obligation_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)

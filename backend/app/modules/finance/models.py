@@ -101,6 +101,10 @@ class Obligation(Base):
         index=True,
     )
 
+    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    foreign_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+
     raised_on: Mapped[date] = mapped_column(
         server_default=func.current_date(),
     )

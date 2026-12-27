@@ -17,6 +17,7 @@ from app.modules.jewellery.router import router as jewellery_router
 from app.modules.other_profits.router import router as other_profits_router
 from app.modules.documents.router import router as documents_router
 from app.modules.calendar.router import router as calendar_router
+from app.modules.brokerage.router import router as brokerage_router
 
 
 app = FastAPI(
@@ -52,6 +53,7 @@ app.include_router(documents_router)
 app.include_router(calendar_router)
 app.include_router(settings_router)
 app.include_router(backup_router)
+app.include_router(brokerage_router)
 
 @app.get("/health")
 def health_check():

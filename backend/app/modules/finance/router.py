@@ -293,7 +293,7 @@ def accounts(
 # ---------------------------------------------------------
 
 @router.post("/obligations", status_code=status.HTTP_201_CREATED)
-def add_obligation(
+def post_obligation(
     body: ObligationIn,
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),

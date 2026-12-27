@@ -1,6 +1,7 @@
 import uuid
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
+from app.modules.finance.models import Obligation
 from app.modules.trading.models import (
     DirectTradingDeal,
     DirectTradingPurchase,
@@ -28,11 +30,21 @@ class StockBatchIn(BaseModel):
     id: uuid.UUID | None = None
     batch_no: str = Field(min_length=1, max_length=100)
     supplier: str = Field(min_length=1, max_length=255)
+    supplier_id: uuid.UUID | None = None
     original_carats: Decimal = Carats
     purchase_rate: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
     desired_additional_profit_per_carat: Decimal | None = Field(
         default=None, ge=0, max_digits=14, decimal_places=2
     )
+    stone_category: Literal["certified", "uncertified"] | None = None
+    entry_mode: Literal["detailed", "bulk"] | None = None
+    currency: Literal["INR", "USD"] = "INR"
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    foreign_amount: Decimal | None = Field(default=None, gt=0)
+    deal_date: date | None = None
+    due_date: date | None = None
+    payment_terms_days: int | None = Field(default=None, ge=0)
+    stone_items_json: str | None = None
 
 
 class StockBatchUpdate(BaseModel):
@@ -71,6 +83,15 @@ class DirectLegIn(BaseModel):
     terms: str = ""
     due_date: date | None = None
     status: str = "Pending"
+    currency: Literal["INR", "USD"] = "INR"
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    supplier_id: uuid.UUID | None = None
+    customer_id: uuid.UUID | None = None
+    has_broker: bool = False
+    broker_name: str | None = Field(default=None, max_length=255)
+    broker_percent: Decimal | None = Field(default=Decimal("1"), gt=0)
+    broker_payer: str | None = Field(default=None, max_length=20)
+    broker_notes: str | None = None
 
 
 def money(value: Decimal | None) -> Decimal | None:
@@ -163,7 +184,17 @@ def batch_view(db: Session, batch: StockBatch, owner_id: uuid.UUID) -> dict:
         "id": batch.id,
         "batch_no": batch.batch_no,
         "supplier": batch.supplier,
+        "supplier_id": batch.supplier_id,
         "original_carats": batch.original_carats,
+        "stone_category": batch.stone_category,
+        "entry_mode": batch.entry_mode,
+        "currency": batch.currency,
+        "exchange_rate": batch.exchange_rate,
+        "foreign_amount": batch.foreign_amount,
+        "deal_date": batch.deal_date,
+        "due_date": batch.due_date,
+        "payment_terms_days": batch.payment_terms_days,
+        "stone_items_json": batch.stone_items_json,
         "purchase_rate": purchase_rate,
         "desired_additional_profit_per_carat": desired_profit,
         "sold_carats": sold,
@@ -226,9 +257,19 @@ def create_batch(
         owner_id=owner.id,
         batch_no=batch_no,
         supplier=supplier,
+        supplier_id=body.supplier_id,
         original_carats=body.original_carats,
         purchase_rate=body.purchase_rate,
         desired_additional_profit_per_carat=body.desired_additional_profit_per_carat,
+        stone_category=body.stone_category,
+        entry_mode=body.entry_mode,
+        currency=body.currency,
+        exchange_rate=body.exchange_rate if body.currency == "USD" else None,
+        foreign_amount=body.foreign_amount if body.currency == "USD" else None,
+        deal_date=body.deal_date,
+        due_date=body.due_date,
+        payment_terms_days=body.payment_terms_days,
+        stone_items_json=body.stone_items_json,
     )
     db.add(batch)
     try:
@@ -440,6 +481,67 @@ def create_direct_deal(
     return direct_deal_view(db, deal, owner.id)
 
 
+def _sync_direct_broker(
+    db: Session,
+    owner_id: uuid.UUID,
+    leg: DirectTradingPurchase | DirectTradingSale,
+    body: DirectLegIn,
+):
+    if body.currency == "USD" and (body.exchange_rate is None or body.exchange_rate <= 0):
+        raise HTTPException(400, "Manual exchange_rate > 0 is required for USD")
+
+    base_amt = money(body.carats * body.rate) or Decimal("0")
+    rate = body.exchange_rate if body.currency == "USD" else Decimal("1")
+    inr_amt = base_amt if body.currency == "INR" else money(base_amt * rate)
+    leg.foreign_amount = base_amt if body.currency == "USD" else None
+
+    if not body.has_broker:
+        leg.broker_amount = None
+        return
+
+    if not body.broker_name or not body.broker_name.strip():
+        raise HTTPException(400, "Broker name is required when a broker is involved")
+
+    pct = body.broker_percent if body.broker_percent is not None else Decimal("1")
+    brok_inr = money(inr_amt * pct / Decimal("100"))
+    brok_foreign = money(base_amt * pct / Decimal("100")) if body.currency == "USD" else None
+    leg.broker_amount = brok_inr
+
+    ob = None
+    if leg.broker_obligation_id is not None:
+        ob = db.scalar(
+            select(Obligation).where(
+                Obligation.id == leg.broker_obligation_id,
+                Obligation.owner_id == owner_id,
+            )
+        )
+    if ob is None:
+        ob = Obligation(
+            owner_id=owner_id,
+            direction="payable",
+            source="trading_brokerage",
+            party_name=body.broker_name.strip(),
+            raised_on=body.date,
+            amount=brok_inr,
+            original_due=body.due_date,
+            due_date=body.due_date,
+            currency=body.currency,
+            exchange_rate=body.exchange_rate if body.currency == "USD" else None,
+            foreign_amount=brok_foreign,
+        )
+        db.add(ob)
+        db.flush()
+        leg.broker_obligation_id = ob.id
+    else:
+        ob.party_name = body.broker_name.strip()
+        ob.raised_on = body.date
+        ob.amount = brok_inr
+        ob.due_date = body.due_date
+        ob.currency = body.currency
+        ob.exchange_rate = body.exchange_rate if body.currency == "USD" else None
+        ob.foreign_amount = brok_foreign
+
+
 @router.post("/direct-deals/{deal_id}/purchase")
 def save_direct_purchase(
     deal_id: uuid.UUID,
@@ -456,6 +558,7 @@ def save_direct_purchase(
     if deal is None:
         raise HTTPException(404, "Direct deal not found")
 
+    data = body.model_dump(exclude={"customer_id"})
     existing = db.scalar(
         select(DirectTradingPurchase).where(
             DirectTradingPurchase.deal_id == deal_id,
@@ -463,14 +566,17 @@ def save_direct_purchase(
         )
     )
     if existing:
-        for key, value in body.model_dump().items():
+        for key, value in data.items():
             setattr(existing, key, value)
+        leg = existing
     else:
-        db.add(DirectTradingPurchase(
+        leg = DirectTradingPurchase(
             owner_id=owner.id,
             deal_id=deal.id,
-            **body.model_dump(),
-        ))
+            **data,
+        )
+        db.add(leg)
+    _sync_direct_broker(db, owner.id, leg, body)
     try:
         db.commit()
     except IntegrityError:
@@ -496,6 +602,7 @@ def save_direct_sale(
     if deal is None:
         raise HTTPException(404, "Direct deal not found")
 
+    data = body.model_dump(exclude={"supplier_id"})
     existing = db.scalar(
         select(DirectTradingSale).where(
             DirectTradingSale.deal_id == deal_id,
@@ -503,14 +610,17 @@ def save_direct_sale(
         )
     )
     if existing:
-        for key, value in body.model_dump().items():
+        for key, value in data.items():
             setattr(existing, key, value)
+        leg = existing
     else:
-        db.add(DirectTradingSale(
+        leg = DirectTradingSale(
             owner_id=owner.id,
             deal_id=deal.id,
-            **body.model_dump(),
-        ))
+            **data,
+        )
+        db.add(leg)
+    _sync_direct_broker(db, owner.id, leg, body)
     try:
         db.commit()
     except IntegrityError:

@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import DirectTradingStoneEntry from "@/components/DirectTradingStoneEntry";
 import { api, ApiError } from "@/lib/api";
 import {
   getTradingBatches,
@@ -183,6 +184,12 @@ export default function TradingPage() {
   const [purchaseTerms, setPurchaseTerms] = useState("");
   const [purchaseDueDate, setPurchaseDueDate] = useState("");
   const [purchaseStatus, setPurchaseStatus] = useState("Pending");
+  const [purchaseHasBroker, setPurchaseHasBroker] = useState(false);
+  const [purchaseBrokerName, setPurchaseBrokerName] = useState("");
+  const [purchaseBrokerPercent, setPurchaseBrokerPercent] = useState("1");
+  const [saleHasBroker, setSaleHasBroker] = useState(false);
+  const [saleBrokerName, setSaleBrokerName] = useState("");
+  const [saleBrokerPercent, setSaleBrokerPercent] = useState("1");
   const [salePieces, setSalePieces] = useState("");
   const [directSaleCarats, setDirectSaleCarats] = useState("");
   const [sellingRate, setSellingRate] = useState("");
@@ -402,6 +409,9 @@ export default function TradingPage() {
         {
           pieces, carats, rate, date: purchaseDate, terms: purchaseTerms,
           due_date: purchaseDueDate || null, status: purchaseStatus,
+          has_broker: purchaseHasBroker,
+          broker_name: purchaseHasBroker ? purchaseBrokerName.trim() : null,
+          broker_percent: purchaseHasBroker ? purchaseBrokerPercent || "1" : null,
         }
       );
       const mapped = mapDirectDeal(updated);
@@ -424,6 +434,9 @@ export default function TradingPage() {
         {
           pieces, carats, rate, date: saleDate, terms: saleTerms,
           due_date: saleDueDate || null, status: saleStatus,
+          has_broker: saleHasBroker,
+          broker_name: saleHasBroker ? saleBrokerName.trim() : null,
+          broker_percent: saleHasBroker ? saleBrokerPercent || "1" : null,
         }
       );
       const mapped = mapDirectDeal(updated);
@@ -1280,6 +1293,16 @@ export default function TradingPage() {
                 <label className="text-xs text-[#aab3aa]">Payment Terms<input className={inputClass} value={purchaseTerms} onChange={(e) => setPurchaseTerms(e.target.value)} placeholder="e.g. 30 days" /></label>
                 <label className="text-xs text-[#aab3aa]">Due Date<input className={inputClass} type="date" value={purchaseDueDate} onChange={(e) => setPurchaseDueDate(e.target.value)} /></label>
                 <label className="col-span-2 text-xs text-[#aab3aa]">Payment Status<select className={inputClass} value={purchaseStatus} onChange={(e) => setPurchaseStatus(e.target.value)}><option>Pending</option><option>Partially Paid</option><option>Paid</option><option>Overdue</option></select></label>
+                <label className="col-span-2 flex items-center gap-2 text-xs text-white pt-1">
+                  <input type="checkbox" checked={purchaseHasBroker} onChange={(e) => setPurchaseHasBroker(e.target.checked)} className="accent-[#26774b]" />
+                  Is there a broker involved?
+                </label>
+                {purchaseHasBroker && (
+                  <>
+                    <label className="text-xs text-[#aab3aa]">Broker Name *<input className={inputClass} required value={purchaseBrokerName} onChange={(e) => setPurchaseBrokerName(e.target.value)} /></label>
+                    <label className="text-xs text-[#aab3aa]">Brokerage % (default 1%)<input className={inputClass} type="number" step="0.01" min="0.01" value={purchaseBrokerPercent} onChange={(e) => setPurchaseBrokerPercent(e.target.value)} /></label>
+                  </>
+                )}
               </div>
               <p className="mt-4 text-sm text-[#aab3aa]">Purchase amount preview: <strong className="text-white">₹{(Number(directPurchaseCarats) * Number(purchaseRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
               <button className={`${buttonClass} mt-5 w-full`} type="submit" disabled={!selectedDirectDeal}>Save Purchase Record</button>
@@ -1296,11 +1319,23 @@ export default function TradingPage() {
                 <label className="text-xs text-[#aab3aa]">Payment Terms<input className={inputClass} value={saleTerms} onChange={(e) => setSaleTerms(e.target.value)} placeholder="e.g. 15 days" /></label>
                 <label className="text-xs text-[#aab3aa]">Due Date<input className={inputClass} type="date" value={saleDueDate} onChange={(e) => setSaleDueDate(e.target.value)} /></label>
                 <label className="col-span-2 text-xs text-[#aab3aa]">Payment Status<select className={inputClass} value={saleStatus} onChange={(e) => setSaleStatus(e.target.value)}><option>Pending</option><option>Partially Paid</option><option>Paid</option><option>Overdue</option></select></label>
+                <label className="col-span-2 flex items-center gap-2 text-xs text-white pt-1">
+                  <input type="checkbox" checked={saleHasBroker} onChange={(e) => setSaleHasBroker(e.target.checked)} className="accent-[#26774b]" />
+                  Is there a broker involved?
+                </label>
+                {saleHasBroker && (
+                  <>
+                    <label className="text-xs text-[#aab3aa]">Broker Name *<input className={inputClass} required value={saleBrokerName} onChange={(e) => setSaleBrokerName(e.target.value)} /></label>
+                    <label className="text-xs text-[#aab3aa]">Brokerage % (default 1%)<input className={inputClass} type="number" step="0.01" min="0.01" value={saleBrokerPercent} onChange={(e) => setSaleBrokerPercent(e.target.value)} /></label>
+                  </>
+                )}
               </div>
               <p className="mt-4 text-sm text-[#aab3aa]">Sales amount preview: <strong className="text-white">₹{(Number(directSaleCarats) * Number(sellingRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
               <button className={`${buttonClass} mt-5 w-full`} type="submit" disabled={!selectedDirectDeal}>Save Sales Record</button>
             </form>
           </section>
+
+            <DirectTradingStoneEntry />
 
           <section className={`${cardClass} mb-6`}>
             <h2 className="text-base font-semibold">Direct-Trading Deal Register</h2>

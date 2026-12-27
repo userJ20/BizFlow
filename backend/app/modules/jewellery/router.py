@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
 from app.modules.jewellery.models import (
+    GoldQuality,
     JewelleryProduct,
     JewelleryPurchase,
     JewellerySale,
@@ -305,3 +306,65 @@ def create_sale(
     db.commit()
     db.refresh(sale)
     return sale
+
+
+PRESET_GOLD_QUALITIES = [
+    "24K (999)",
+    "22K (916)",
+    "20K (833)",
+    "18K (750)",
+    "14K (585)",
+    "9K (375)",
+    "Other",
+]
+
+
+class GoldQualityIn(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+
+
+@router.get("/gold-qualities")
+def list_gold_qualities(
+    db: Session = Depends(get_db),
+    owner: Owner = Depends(get_current_owner),
+):
+    custom_rows = db.scalars(
+        select(GoldQuality)
+        .where(GoldQuality.owner_id == owner.id)
+        .order_by(GoldQuality.name.asc())
+    ).all()
+    existing_lower = {r.name.lower() for r in custom_rows}
+    result = [
+        {"id": None, "name": p, "is_preset": True}
+        for p in PRESET_GOLD_QUALITIES
+        if p.lower() not in existing_lower
+    ]
+    for r in custom_rows:
+        result.append({"id": str(r.id), "name": r.name, "is_preset": r.is_preset})
+    return result
+
+
+@router.post("/gold-qualities", status_code=status.HTTP_201_CREATED)
+def create_gold_quality(
+    body: GoldQualityIn,
+    db: Session = Depends(get_db),
+    owner: Owner = Depends(get_current_owner),
+):
+    clean = body.name.strip()
+    if not clean:
+        raise HTTPException(400, "Gold quality name cannot be empty")
+    if any(p.lower() == clean.lower() for p in PRESET_GOLD_QUALITIES):
+        return {"id": None, "name": clean, "is_preset": True}
+    existing = db.scalar(
+        select(GoldQuality).where(
+            GoldQuality.owner_id == owner.id,
+            func.lower(GoldQuality.name) == clean.lower(),
+        )
+    )
+    if existing:
+        raise HTTPException(409, "Gold quality already exists")
+    row = GoldQuality(owner_id=owner.id, name=clean, is_preset=False)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": str(row.id), "name": row.name, "is_preset": False}

@@ -18,6 +18,8 @@ from app.modules.jewellery.models import (
     JewelleryProductMaterial,
 )
 from app.modules.other_profits.models import Investment, InvestmentEntry
+from app.modules.brokerage.models import BrokerageDeal
+from app.modules.jewellery.models import GoldQuality
 from app.modules.documents.models import Document
 from app.modules.calendar.models import CalendarEvent, Notification
 

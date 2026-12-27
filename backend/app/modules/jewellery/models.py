@@ -185,3 +185,22 @@ class JewelleryProductMaterial(Base):
     calculated_cost: Mapped[Decimal] = mapped_column(
         Money, nullable=False
     )
+
+
+class GoldQuality(Base):
+    """Owner-scoped gold quality/purity presets and custom qualities."""
+
+    __tablename__ = "gold_qualities"
+
+    __table_args__ = (
+        UniqueConstraint("owner_id", "name", name="uq_gold_qualities_owner_name"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("owners.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(50), nullable=False)
+    is_preset: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
