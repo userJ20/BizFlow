@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
 
 type AnyRecord = Record<string, unknown>;
@@ -61,6 +61,23 @@ const arr = (v: unknown): AnyRecord[] =>
   Array.isArray(v) ? v.map(obj).filter((x): x is AnyRecord => x !== null) : [];
 const dateText = (v: unknown) => str(v, "—");
 
+/** Converts ISO (yyyy-mm-dd...) and dd/mm/yyyy or dd-mm-yyyy into a timestamp. Unknown dates sort last. */
+function dateKey(value: string): number {
+  const s = value.trim();
+  const dmy = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/);
+  if (dmy) return Date.UTC(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : Number.MAX_SAFE_INTEGER;
+}
+
+/** Sorts by real date, with original position as a tiebreaker so same-day order is stable. */
+function sortByDate<T>(items: T[], getDate: (item: T) => string): T[] {
+  return items
+    .map((item, index) => ({ item, index, key: dateKey(getDate(item)) }))
+    .sort((a, b) => a.key - b.key || a.index - b.index)
+    .map((x) => x.item);
+}
+
 function read(key: string): AnyRecord {
   try {
     const value = localStorage.getItem(key);
@@ -82,9 +99,7 @@ function partyList(key: string, field: "customers" | "suppliers"): Party[] {
 
 function makePartyRows(party: Party): LedgerRow[] {
   let balance = party.openingBalance;
-  const orderedEntries = [...party.entries].sort((a, b) =>
-    dateText(a.date).localeCompare(dateText(b.date))
-  );
+  const orderedEntries = sortByDate(party.entries, (e) => dateText(e.date));
   return orderedEntries.map((entry, index) => {
     const debit = num(entry.debit);
     const credit = num(entry.credit);
@@ -115,6 +130,132 @@ function recordRows(records: AnyRecord[], source: string): LedgerRow[] {
   }));
 }
 
+function buildSourceRows(tab: Tab, snapshot: AnyRecord): LedgerRow[] {
+  let next: LedgerRow[] = [];
+
+  if (tab === "Cash Book") {
+    const data = obj(snapshot.cash) ?? {};
+    next = recordRows(arr(data.manualRecords), "Cash Book");
+  } else if (tab === "Bank Book") {
+    const data = obj(snapshot.bank) ?? {};
+    next = recordRows(arr(data.manualRecords), "Bank Book");
+  } else if (tab === "Trading") {
+    const data = obj(snapshot.trading) ?? {};
+    next = arr(data.batches).flatMap((batch, index) => {
+      const batchId = str(batch.id, String(index));
+      // Fixed: empty string / 0 purchaseRate now correctly falls back to rate
+      const purchase = num(batch.originalCarats) * (num(batch.purchaseRate) || num(batch.rate));
+      const sales = arr(batch.sales).map((sale, saleIndex) => ({
+        id: `${batchId}-sale-${saleIndex}`,
+        date: dateText(sale.date),
+        reference: str(sale.reference, str(batch.batchNo, "—")),
+        description: `Sale from batch ${str(batch.batchNo, batchId)}`,
+        debit: 0,
+        credit: num(sale.total ?? sale.saleValue ?? sale.amount),
+        balance: 0,
+        category: "Sale (operational record)",
+      }));
+      return [
+        {
+          id: `${batchId}-purchase`,
+          date: dateText(batch.date),
+          reference: str(batch.batchNo, "—"),
+          description: `Stock batch purchase — ${str(batch.supplier, "Supplier not specified")}`,
+          debit: purchase,
+          credit: 0,
+          balance: 0,
+          category: "Purchase estimate (if rate recorded)",
+        },
+        ...sales,
+      ];
+    });
+  } else if (tab === "Brokerage") {
+    const data = obj(snapshot.brokerage) ?? {};
+    const receipts = obj(data.receipts) ?? {};
+    next = arr(data.deals).flatMap((deal, index) => {
+      const dealId = str(deal.id, String(index));
+      const dealRow: LedgerRow = {
+        id: `deal-${dealId}`,
+        date: dateText(deal.dealDate),
+        reference: str(deal.reference, "—"),
+        description: `Brokerage earned — ${str(deal.buyer, "Buyer")} / ${str(deal.seller, "Seller")}`,
+        debit: 0,
+        credit: num(deal.brokerageEarned),
+        balance: 0,
+        category: "Earned (not necessarily received)",
+      };
+      const receiptRows = arr(receipts[dealId]).map((receipt, receiptIndex) => ({
+        id: `receipt-${dealId}-${receiptIndex}`,
+        date: dateText(receipt.date),
+        reference: str(receipt.reference, str(deal.reference, "—")),
+        description: `Brokerage receipt — ${str(receipt.note, "Receipt")}`,
+        debit: 0,
+        credit: num(receipt.amount),
+        balance: 0,
+        category: "Receipt recorded",
+      }));
+      return [dealRow, ...receiptRows];
+    });
+  } else if (tab === "Jewellery") {
+    const data = obj(snapshot.jewellery) ?? {};
+    next = [
+      ...arr(data.purchases).map((p, i) => ({
+        id: `purchase-${str(p.id, String(i))}`,
+        date: dateText(p.date),
+        reference: "—",
+        description: `${str(p.type, "Material")} purchase — ${str(p.supplier, "Supplier")}`,
+        debit: num(p.total),
+        credit: 0,
+        balance: 0,
+        category: "Purchase value (payment not confirmed)",
+      })),
+      ...arr(data.sales).map((s, i) => ({
+        id: `sale-${str(s.id, String(i))}`,
+        date: dateText(s.date),
+        reference: "—",
+        description: `Jewellery sale — ${str(s.customer, "Customer")}`,
+        debit: 0,
+        credit: num(s.sellingPrice),
+        balance: 0,
+        category: `Sale value (${str(s.paymentStatus, "status unknown")})`,
+      })),
+    ];
+  } else if (tab === "Other Profits") {
+    const data = obj(snapshot.otherProfits) ?? {};
+    next = arr(data.investments).flatMap((investment, index) => {
+      const id = str(investment.id, String(index));
+      const entries = arr(investment.entries).map((entry, entryIndex) => {
+        const type = str(entry.type, "Investment entry");
+        return {
+          id: `${id}-${entryIndex}`,
+          date: dateText(entry.date),
+          reference: "—",
+          description: `${type} — ${str(investment.name, "Investment")}`,
+          debit: 0,
+          credit: num(entry.amount),
+          balance: 0,
+          category: type === "Principal Returned" ? "Principal returned (not income)" : "Investment income",
+        };
+      });
+      return [
+        {
+          id: `${id}-principal`,
+          date: dateText(investment.date),
+          reference: "—",
+          description: `Investment principal — ${str(investment.name, "Investment")}`,
+          debit: num(investment.principal),
+          credit: 0,
+          balance: 0,
+          category: "Capital deployed (not an expense)",
+        },
+        ...entries,
+      ];
+    });
+  }
+
+  return sortByDate(next, (r) => r.date);
+}
+
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className={card}>
@@ -129,15 +270,13 @@ export default function LedgersPage() {
   const [customers, setCustomers] = useState<Party[]>([]);
   const [suppliers, setSuppliers] = useState<Party[]>([]);
   const [selectedPartyId, setSelectedPartyId] = useState("");
-  const [rows, setRows] = useState<LedgerRow[]>([]);
   const [search, setSearch] = useState("");
   const [snapshot, setSnapshot] = useState<AnyRecord>({});
+  const [loaded, setLoaded] = useState(false);
 
-  useEffect(() => {
-    const customerList = partyList(KEYS.customers, "customers");
-    const supplierList = partyList(KEYS.suppliers, "suppliers");
-    setCustomers(customerList);
-    setSuppliers(supplierList);
+  const load = useCallback(() => {
+    setCustomers(partyList(KEYS.customers, "customers"));
+    setSuppliers(partyList(KEYS.suppliers, "suppliers"));
     setSnapshot({
       cash: read(KEYS.cash),
       bank: read(KEYS.bank),
@@ -146,133 +285,48 @@ export default function LedgersPage() {
       jewellery: read(KEYS.jewellery),
       otherProfits: read(KEYS.otherProfits),
     });
-    setSelectedPartyId(customerList[0]?.id ?? "");
+    setLoaded(true);
   }, []);
 
+  // Load on mount and refresh when the tab regains focus or storage changes elsewhere
   useEffect(() => {
-    if (activeTab === "Customers" || activeTab === "Suppliers") {
-      const list = activeTab === "Customers" ? customers : suppliers;
-      const party = list.find((item) => item.id === selectedPartyId) ?? list[0];
-      setRows(party ? makePartyRows(party) : []);
-      return;
-    }
+    load();
+    window.addEventListener("focus", load);
+    window.addEventListener("storage", load);
+    return () => {
+      window.removeEventListener("focus", load);
+      window.removeEventListener("storage", load);
+    };
+  }, [load]);
 
-    let next: LedgerRow[] = [];
-    if (activeTab === "Cash Book") {
-      const data = obj(snapshot.cash) ?? {};
-      const manual = arr(data.manualRecords);
-      next = recordRows(manual, "Cash Book");
-    } else if (activeTab === "Bank Book") {
-      const data = obj(snapshot.bank) ?? {};
-      next = recordRows(arr(data.manualRecords), "Bank Book");
-    } else if (activeTab === "Trading") {
-      const data = obj(snapshot.trading) ?? {};
-      const batches = arr(data.batches);
-      next = batches.flatMap((batch, index) => {
-        const batchId = str(batch.id, String(index));
-        const purchase = num(batch.originalCarats) * num(batch.purchaseRate ?? batch.rate);
-        const sales = arr(batch.sales).map((sale, saleIndex) => ({
-          id: `${batchId}-sale-${saleIndex}`,
-          date: dateText(sale.date),
-          reference: str(sale.reference, str(batch.batchNo, "—")),
-          description: `Sale from batch ${str(batch.batchNo, batchId)}`,
-          debit: 0,
-          credit: num(sale.total ?? sale.saleValue ?? sale.amount),
-          balance: 0,
-          category: "Sale (operational record)",
-        }));
-        return [{
-          id: `${batchId}-purchase`,
-          date: dateText(batch.date),
-          reference: str(batch.batchNo, "—"),
-          description: `Stock batch purchase — ${str(batch.supplier, "Supplier not specified")}`,
-          debit: purchase,
-          credit: 0,
-          balance: 0,
-          category: "Purchase estimate (if rate recorded)",
-        }, ...sales];
-      });
-    } else if (activeTab === "Brokerage") {
-      const data = obj(snapshot.brokerage) ?? {};
-      const deals = arr(data.deals);
-      const receipts = obj(data.receipts) ?? {};
-      next = deals.flatMap((deal, index) => {
-        const dealId = str(deal.id, String(index));
-        const dealRow: LedgerRow = {
-          id: `deal-${dealId}`,
-          date: dateText(deal.dealDate),
-          reference: str(deal.reference, "—"),
-          description: `Brokerage earned — ${str(deal.buyer, "Buyer")} / ${str(deal.seller, "Seller")}`,
-          debit: 0,
-          credit: num(deal.brokerageEarned),
-          balance: 0,
-          category: "Earned (not necessarily received)",
-        };
-        const receiptRows = arr(receipts[dealId]).map((receipt, receiptIndex) => ({
-          id: `receipt-${dealId}-${receiptIndex}`,
-          date: dateText(receipt.date),
-          reference: str(receipt.reference, str(deal.reference, "—")),
-          description: `Brokerage receipt — ${str(receipt.note, "Receipt")}`,
-          debit: 0,
-          credit: num(receipt.amount),
-          balance: 0,
-          category: "Receipt recorded",
-        }));
-        return [dealRow, ...receiptRows];
-      });
-    } else if (activeTab === "Jewellery") {
-      const data = obj(snapshot.jewellery) ?? {};
-      next = [
-        ...arr(data.purchases).map((p, i) => ({
-          id: `purchase-${str(p.id, String(i))}`, date: dateText(p.date),
-          reference: "—", description: `${str(p.type, "Material")} purchase — ${str(p.supplier, "Supplier")}`,
-          debit: num(p.total), credit: 0, balance: 0, category: "Purchase value (payment not confirmed)",
-        })),
-        ...arr(data.sales).map((s, i) => ({
-          id: `sale-${str(s.id, String(i))}`, date: dateText(s.date),
-          reference: "—", description: `Jewellery sale — ${str(s.customer, "Customer")}`,
-          debit: 0, credit: num(s.sellingPrice), balance: 0, category: `Sale value (${str(s.paymentStatus, "status unknown")})`,
-        })),
-      ];
-    } else if (activeTab === "Other Profits") {
-      const data = obj(snapshot.otherProfits) ?? {};
-      next = arr(data.investments).flatMap((investment, index) => {
-        const id = str(investment.id, String(index));
-        const entries = arr(investment.entries).map((entry, entryIndex) => {
-          const type = str(entry.type, "Investment entry");
-          const amount = num(entry.amount);
-          return {
-            id: `${id}-${entryIndex}`, date: dateText(entry.date), reference: "—",
-            description: `${type} — ${str(investment.name, "Investment")}`,
-            debit: type === "Principal Returned" ? 0 : 0,
-            credit: amount,
-            balance: 0,
-            category: type === "Principal Returned" ? "Principal returned (not income)" : "Investment income",
-          };
-        });
-        return [{
-          id: `${id}-principal`, date: dateText(investment.date), reference: "—",
-          description: `Investment principal — ${str(investment.name, "Investment")}`,
-          debit: num(investment.principal), credit: 0, balance: 0,
-          category: "Capital deployed (not an expense)",
-        }, ...entries];
-      });
-    }
-    setRows(next.sort((a, b) => a.date.localeCompare(b.date)));
-  }, [activeTab, customers, suppliers, selectedPartyId, snapshot]);
+  const isPartyLedger = activeTab === "Customers" || activeTab === "Suppliers";
+  const partyOptions = activeTab === "Suppliers" ? suppliers : customers;
+
+  // Single source of truth for the selected party (used by dropdown, rows and stats)
+  const selectedParty = isPartyLedger
+    ? partyOptions.find((p) => p.id === selectedPartyId) ?? partyOptions[0]
+    : undefined;
+
+  const rows = useMemo<LedgerRow[]>(() => {
+    if (isPartyLedger) return selectedParty ? makePartyRows(selectedParty) : [];
+    return buildSourceRows(activeTab, snapshot);
+  }, [activeTab, isPartyLedger, selectedParty, snapshot]);
 
   const visibleRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return rows;
     return rows.filter((row) =>
-      [row.date, row.reference, row.description, row.category].some((v) => v.toLowerCase().includes(q))
+      [row.date, row.reference, row.description, row.category, String(row.debit), String(row.credit)].some((v) =>
+        v.toLowerCase().includes(q)
+      )
     );
   }, [rows, search]);
 
-  const selectedParty = (activeTab === "Customers" ? customers : suppliers).find((p) => p.id === selectedPartyId);
   const totalDebit = visibleRows.reduce((sum, row) => sum + row.debit, 0);
   const totalCredit = visibleRows.reduce((sum, row) => sum + row.credit, 0);
-  const isPartyLedger = activeTab === "Customers" || activeTab === "Suppliers";
+
+  // Closing balance uses the full (unfiltered) ledger so searching doesn't change it
+  const closingBalance = rows.length ? rows[rows.length - 1].balance : selectedParty?.openingBalance ?? 0;
 
   return (
     <AppLayout>
@@ -287,8 +341,19 @@ export default function LedgersPage() {
 
         <div className="flex flex-wrap gap-2">
           {tabs.map((tab) => (
-            <button key={tab} onClick={() => { setActiveTab(tab); setSearch(""); setSelectedPartyId(tab === "Suppliers" ? suppliers[0]?.id ?? "" : customers[0]?.id ?? ""); }}
-              className={`rounded-lg border px-3 py-2 text-sm transition ${activeTab === tab ? "border-[#347c50] bg-[#173322] text-[#a9e4bd]" : "border-[#2a322c] bg-[#111512] text-[#b8c2ba] hover:bg-[#171e19]"}`}>
+            <button
+              key={tab}
+              onClick={() => {
+                setActiveTab(tab);
+                setSearch("");
+                setSelectedPartyId("");
+              }}
+              className={`rounded-lg border px-3 py-2 text-sm transition ${
+                activeTab === tab
+                  ? "border-[#347c50] bg-[#173322] text-[#a9e4bd]"
+                  : "border-[#2a322c] bg-[#111512] text-[#b8c2ba] hover:bg-[#171e19]"
+              }`}
+            >
               {tab}
             </button>
           ))}
@@ -298,10 +363,20 @@ export default function LedgersPage() {
           <section className={card}>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div className="min-w-0 flex-1">
-                <label className="text-xs text-[#9aa69c]">{activeTab === "Customers" ? "Select customer" : "Select supplier"}</label>
-                <select value={selectedPartyId} onChange={(e) => setSelectedPartyId(e.target.value)}
-                  className="mt-2 w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-3 text-sm text-white outline-none focus:border-[#389966]">
-                  {(activeTab === "Customers" ? customers : suppliers).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
+                <label className="text-xs text-[#9aa69c]">
+                  {activeTab === "Customers" ? "Select customer" : "Select supplier"}
+                </label>
+                <select
+                  value={selectedParty?.id ?? ""}
+                  onChange={(e) => setSelectedPartyId(e.target.value)}
+                  className="mt-2 w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-3 text-sm text-white outline-none focus:border-[#389966]"
+                >
+                  {partyOptions.length === 0 && <option value="">No records</option>}
+                  {partyOptions.map((party) => (
+                    <option key={party.id} value={party.id}>
+                      {party.name}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="text-sm text-[#aab5ac]">
@@ -314,49 +389,71 @@ export default function LedgersPage() {
         <div className="grid gap-4 sm:grid-cols-3">
           <Stat label="Debit in current view" value={money(totalDebit)} />
           <Stat label="Credit in current view" value={money(totalCredit)} />
-          <Stat label={isPartyLedger ? "Closing balance" : "Net displayed activity"} value={money(isPartyLedger ? (visibleRows.length ? visibleRows[visibleRows.length - 1].balance : selectedParty?.openingBalance ?? 0) : totalDebit - totalCredit)} />
+          <Stat
+            label={isPartyLedger ? "Closing balance" : "Net displayed activity (debit − credit)"}
+            value={money(isPartyLedger ? closingBalance : totalDebit - totalCredit)}
+          />
         </div>
 
         <section className={card}>
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold">{activeTab} ledger</h2>
-              <p className={muted}>{visibleRows.length} record(s) in this view</p>
+              <p className={muted}>{loaded ? `${visibleRows.length} record(s) in this view` : "Loading…"}</p>
             </div>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search date, reference or description..."
-              className="w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2.5 text-sm text-white outline-none focus:border-[#389966] sm:max-w-xs" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search date, reference, description or amount..."
+              className="w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2.5 text-sm text-white outline-none focus:border-[#389966] sm:max-w-xs"
+            />
           </div>
 
-          {visibleRows.length === 0 ? (
+          {!loaded ? (
+            <div className="rounded-lg border border-dashed border-[#303831] p-8 text-center">
+              <p className={muted}>Loading records…</p>
+            </div>
+          ) : visibleRows.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[#303831] p-8 text-center">
               <p className="font-medium text-[#dce5dd]">No records to display</p>
               <p className={`mt-1 ${muted}`}>Records will appear here when they exist in the selected module.</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[850px] text-left text-sm">
+              <table className="w-full min-w-212.5 text-left text-sm">
                 <thead className="border-b border-[#303831] text-xs uppercase tracking-wide text-[#9aa69c]">
                   <tr>
-                    <th className="px-3 py-3">Date</th><th className="px-3 py-3">Reference</th><th className="px-3 py-3">Description</th>
-                    <th className="px-3 py-3">Category / status</th><th className="px-3 py-3 text-right">Debit</th><th className="px-3 py-3 text-right">Credit</th>
+                    <th className="px-3 py-3">Date</th>
+                    <th className="px-3 py-3">Reference</th>
+                    <th className="px-3 py-3">Description</th>
+                    <th className="px-3 py-3">Category / status</th>
+                    <th className="px-3 py-3 text-right">Debit</th>
+                    <th className="px-3 py-3 text-right">Credit</th>
                     {isPartyLedger && <th className="px-3 py-3 text-right">Balance</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#252b26]">
-                  {visibleRows.map((row) => (
-                    <tr key={row.id} className="text-[#dce4dc] hover:bg-[#171d18]">
+                  {visibleRows.map((row, i) => (
+                    <tr key={`${row.id}-${i}`} className="text-[#dce4dc] hover:bg-[#171d18]">
                       <td className="whitespace-nowrap px-3 py-3">{row.date}</td>
                       <td className="px-3 py-3">{row.reference}</td>
                       <td className="max-w-xs px-3 py-3">{row.description}</td>
                       <td className="px-3 py-3 text-[#9eaaa0]">{row.category}</td>
                       <td className="whitespace-nowrap px-3 py-3 text-right">{row.debit ? money(row.debit) : "—"}</td>
                       <td className="whitespace-nowrap px-3 py-3 text-right">{row.credit ? money(row.credit) : "—"}</td>
-                      {isPartyLedger && <td className="whitespace-nowrap px-3 py-3 text-right font-medium">{money(row.balance)}</td>}
+                      {isPartyLedger && (
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-medium">{money(row.balance)}</td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
                 <tfoot className="border-t border-[#303831] font-semibold text-white">
-                  <tr><td className="px-3 py-3" colSpan={4}>Visible totals</td><td className="px-3 py-3 text-right">{money(totalDebit)}</td><td className="px-3 py-3 text-right">{money(totalCredit)}</td>{isPartyLedger && <td className="px-3 py-3 text-right">—</td>}</tr>
+                  <tr>
+                    <td className="px-3 py-3" colSpan={4}>Visible totals</td>
+                    <td className="px-3 py-3 text-right">{money(totalDebit)}</td>
+                    <td className="px-3 py-3 text-right">{money(totalCredit)}</td>
+                    {isPartyLedger && <td className="px-3 py-3 text-right">—</td>}
+                  </tr>
                 </tfoot>
               </table>
             </div>
