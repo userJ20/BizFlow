@@ -47,6 +47,15 @@ class StockBatch(Base):
             "batch_no",
             name="uq_trading_stock_batches_owner_batch",
         ),
+        ForeignKeyConstraint(
+            ["finance_obligation_id", "owner_id"],
+            ["obligations.id", "obligations.owner_id"],
+            name="fk_trading_stock_batches_finance_owner",
+        ),
+        UniqueConstraint(
+            "finance_obligation_id",
+            name="uq_trading_stock_batches_finance_obligation",
+        ),
     )
 
     id: Mapped[uuid.UUID] = new_id()
@@ -61,18 +70,20 @@ class StockBatch(Base):
     supplier: Mapped[str] = mapped_column(String(255), nullable=False)
     original_carats: Mapped[Decimal] = mapped_column(Carats, nullable=False)
 
-    # Original purchase rate per carat.
     purchase_rate: Mapped[Decimal | None] = mapped_column(
         Money,
         nullable=True,
     )
 
-    # Owner's desired additional profit per carat.
     desired_additional_profit_per_carat: Mapped[Decimal | None] = (
         mapped_column(Money, nullable=True)
     )
 
     physical_remaining: Mapped[Decimal | None] = mapped_column(Carats)
+
+    finance_obligation_id: Mapped[uuid.UUID | None] = mapped_column(
+        nullable=True,
+    )
 
 
 class StockSale(Base):
@@ -96,6 +107,15 @@ class StockSale(Base):
             name="fk_trading_stock_sales_batch_owner",
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["finance_obligation_id", "owner_id"],
+            ["obligations.id", "obligations.owner_id"],
+            name="fk_trading_stock_sales_finance_owner",
+        ),
+        UniqueConstraint(
+            "finance_obligation_id",
+            name="uq_trading_stock_sales_finance_obligation",
+        ),
     )
 
     id: Mapped[uuid.UUID] = new_id()
@@ -111,14 +131,16 @@ class StockSale(Base):
     customer: Mapped[str] = mapped_column(String(255), nullable=False)
     carats: Mapped[Decimal] = mapped_column(Carats, nullable=False)
 
-    # Actual selling rate per carat.
     selling_rate: Mapped[Decimal | None] = mapped_column(
         Money,
         nullable=True,
     )
 
-    # Preserves the existing UI's en-IN date display format.
     date: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    finance_obligation_id: Mapped[uuid.UUID | None] = mapped_column(
+        nullable=True,
+    )
 
 
 class DirectTradingDeal(Base):

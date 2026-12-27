@@ -36,6 +36,7 @@ type PaymentHistory = {
 };
 
 type Filter = "all" | "receivable" | "payable";
+type BrokerageStatusFilter = "all" | "pending" | "partial" | "paid";
 type Tab = "Payments" | "Brokerage" | "History";
 
 const money = (value: number | string) =>
@@ -58,6 +59,8 @@ export default function PaymentsPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [payments, setPayments] = useState<PaymentHistory[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
+  const [brokerageStatusFilter, setBrokerageStatusFilter] =
+    useState<BrokerageStatusFilter>("all");
   const [tab, setTab] = useState<Tab>("Payments");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -113,6 +116,17 @@ export default function PaymentsPage() {
           (filter === "all" || ob.direction === filter)
       ),
     [obligations, filter]
+  );
+
+  const brokerageObligations = useMemo(
+    () =>
+      obligations.filter(
+        (ob) =>
+          ob.source === "brokerage" &&
+          (brokerageStatusFilter === "all" ||
+            ob.status === brokerageStatusFilter)
+      ),
+    [obligations, brokerageStatusFilter]
   );
 
   async function handlePay(event: FormEvent<HTMLFormElement>) {
@@ -192,38 +206,6 @@ export default function PaymentsPage() {
     } catch (err) {
       setMessage(
         err instanceof ApiError ? err.message : "Could not create obligation."
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleCreateBrokerage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = Object.fromEntries(new FormData(form).entries());
-
-    setBusy(true);
-    setMessage("");
-
-    try {
-      await api.post("/api/finance/brokerage", {
-        buyer: String(values.buyer),
-        seller: String(values.seller),
-        deal_value: Number(values.deal_value),
-        percent: Number(values.percent) || 0,
-        fixed: Number(values.fixed) || 0,
-        payer: String(values.payer),
-        deal_date: String(values.deal_date),
-        terms_days: Number(values.terms_days) || 0,
-      });
-
-      form.reset();
-      setMessage("Brokerage deal created successfully.");
-      await loadAll();
-    } catch (err) {
-      setMessage(
-        err instanceof ApiError ? err.message : "Could not create brokerage deal."
       );
     } finally {
       setBusy(false);
@@ -585,111 +567,108 @@ export default function PaymentsPage() {
 
             {tab === "Brokerage" && (
               <section className={cardClass}>
-                <h2 className="text-lg font-semibold">Add Brokerage Deal</h2>
-                <p className="mt-1 text-sm text-[#879188]">
-                  Create a brokerage obligation from a deal.
-                </p>
-
-                <form
-                  onSubmit={handleCreateBrokerage}
-                  className="mt-5 grid gap-4 sm:grid-cols-2"
-                >
-                  <label className="text-xs text-[#879188]">
-                    Buyer
-                    <input
-                      className={`${inputClass} mt-2`}
-                      name="buyer"
-                      required
-                    />
-                  </label>
-
-                  <label className="text-xs text-[#879188]">
-                    Seller
-                    <input
-                      className={`${inputClass} mt-2`}
-                      name="seller"
-                      required
-                    />
-                  </label>
-
-                  <label className="text-xs text-[#879188]">
-                    Deal value
-                    <input
-                      className={`${inputClass} mt-2`}
-                      name="deal_value"
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      required
-                    />
-                  </label>
-
-                  <label className="text-xs text-[#879188]">
-                    Brokerage percentage
-                    <input
-                      className={`${inputClass} mt-2`}
-                      name="percent"
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      defaultValue="0"
-                    />
-                  </label>
-
-                  <label className="text-xs text-[#879188]">
-                    Fixed brokerage amount (optional)
-                    <input
-                      className={`${inputClass} mt-2`}
-                      name="fixed"
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      defaultValue="0"
-                    />
-                  </label>
-
-                  <label className="text-xs text-[#879188]">
-                    Brokerage payer
-                    <select
-                      className={`${inputClass} mt-2`}
-                      name="payer"
-                      defaultValue="buyer"
-                    >
-                      <option value="buyer">Buyer</option>
-                      <option value="seller">Seller</option>
-                    </select>
-                  </label>
-
-                  <label className="text-xs text-[#879188]">
-                    Deal date
-                    <input
-                      className={`${inputClass} mt-2`}
-                      name="deal_date"
-                      type="date"
-                      defaultValue={today()}
-                      required
-                    />
-                  </label>
-
-                  <label className="text-xs text-[#879188]">
-                    Payment terms (days)
-                    <input
-                      className={`${inputClass} mt-2`}
-                      name="terms_days"
-                      type="number"
-                      min="0"
-                      max="3650"
-                      defaultValue="0"
-                      required
-                    />
-                  </label>
-
-                  <div className="sm:col-span-2">
-                    <button disabled={busy} className={buttonClass}>
-                      Create Brokerage Deal
-                    </button>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className="text-lg font-semibold">Brokerage Obligations</h2>
+                    <p className="mt-1 text-sm text-[#879188]">
+                      View brokerage amounts, payments and outstanding balances.
+                    </p>
                   </div>
-                </form>
+
+                  <select
+                    className={`${inputClass} sm:max-w-[220px]`}
+                    value={brokerageStatusFilter}
+                    onChange={(event) =>
+                      setBrokerageStatusFilter(
+                        event.target.value as BrokerageStatusFilter
+                      )
+                    }
+                    aria-label="Filter brokerage by payment status"
+                  >
+                    <option value="all">All</option>
+                    <option value="pending">Pending</option>
+                    <option value="partial">Partially Paid</option>
+                    <option value="paid">Paid</option>
+                  </select>
+                </div>
+
+                <div className="mt-5 space-y-3">
+                  {brokerageObligations.length === 0 ? (
+                    <p className="rounded-lg border border-[#252b26] bg-[#0d100e] p-4 text-sm text-[#879188]">
+                      No brokerage records found for this filter.
+                    </p>
+                  ) : (
+                    brokerageObligations.map((ob) => (
+                      <div
+                        key={ob.id}
+                        className="rounded-lg border border-[#252b26] bg-[#0d100e] p-4"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div>
+                            <p className="font-medium text-[#f0f2ee]">
+                              {ob.party_name}
+                            </p>
+                            <p className="mt-1 text-xs text-[#879188]">
+                              Due: {ob.due_date || "Not set"}
+                            </p>
+                          </div>
+
+                          <span
+                            className={`w-fit rounded-full px-3 py-1 text-xs font-medium capitalize ${
+                              ob.status === "paid"
+                                ? "bg-[#173322] text-[#83d6a2]"
+                                : ob.status === "partial"
+                                  ? "bg-[#332b17] text-amber-200"
+                                  : "bg-[#292d30] text-[#c4ccc6]"
+                            }`}
+                          >
+                            {ob.status === "partial"
+                              ? "Partially Paid"
+                              : ob.status}
+                          </span>
+                        </div>
+
+                        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div>
+                            <p className="text-xs text-[#879188]">Total brokerage</p>
+                            <p className="mt-1 text-sm font-semibold text-[#f0f2ee]">
+                              {money(ob.amount)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-[#879188]">Amount paid</p>
+                            <p className="mt-1 text-sm font-semibold text-[#64c990]">
+                              {money(ob.paid)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-[#879188]">Outstanding</p>
+                            <p className="mt-1 text-sm font-semibold text-amber-200">
+                              {money(ob.outstanding)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {Number(ob.outstanding) > 0 && (
+                          <div className="mt-4 flex justify-end">
+                            <button
+                              type="button"
+                              className="rounded-lg border border-[#303831] px-3 py-2 text-xs font-medium text-[#83d6a2] hover:bg-[#171d18]"
+                              onClick={() => {
+                                setSelectedObId(ob.id);
+                                setPaymentAmount(String(ob.outstanding));
+                                setTab("Payments");
+                                setMessage("Brokerage selected. Complete the payment details below.");
+                              }}
+                            >
+                              Record Payment
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
               </section>
             )}
 

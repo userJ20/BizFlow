@@ -185,22 +185,36 @@ def view(db: Session, obligation: Obligation, owner_id: uuid.UUID):
     )
 
 
-def create_obligation(
+def add_obligation(
     db: Session,
     body: ObligationIn,
     owner: Owner,
-):
+) -> Obligation:
+    """Add an obligation to the current transaction without committing."""
     if body.customer_id and body.supplier_id:
         raise HTTPException(422, "Link a customer or a supplier, not both")
+
     linked = None
-    for model, pid in ((Customer, body.customer_id), (Supplier, body.supplier_id)):
+    for model, pid in (
+        (Customer, body.customer_id),
+        (Supplier, body.supplier_id),
+    ):
         if pid:
-            linked = db.scalar(select(model).where(model.id == pid, model.owner_id == owner.id))
+            linked = db.scalar(
+                select(model).where(
+                    model.id == pid,
+                    model.owner_id == owner.id,
+                )
+            )
             if linked is None:
                 raise HTTPException(404, f"{model.__name__} not found")
+
     name = linked.name if linked else body.party_name
     if not name:
-        raise HTTPException(422, "Give a party name or link a customer or supplier")
+        raise HTTPException(
+            422,
+            "Give a party name or link a customer or supplier",
+        )
 
     row = Obligation(
         owner_id=owner.id,
@@ -216,11 +230,20 @@ def create_obligation(
     )
 
     db.add(row)
+    return row
+
+
+def create_obligation(
+    db: Session,
+    body: ObligationIn,
+    owner: Owner,
+):
+    row = add_obligation(db, body, owner)
+
     db.commit()
     db.refresh(row)
 
     return view(db, row, owner.id)
-
 
 # ---------------------------------------------------------
 # ACCOUNTS
