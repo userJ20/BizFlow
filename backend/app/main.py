@@ -11,6 +11,7 @@ from app.modules.customers.router import router as customers_router
 from app.modules.suppliers.router import router as suppliers_router
 from app.modules.finance.brokerage import router as brokerage_router
 from app.modules.finance.router import router as finance_router
+from app.modules.trading.router import router as trading_router
 
 
 logger = logging.getLogger("bizflow")
@@ -49,6 +50,7 @@ app.include_router(customers_router)
 app.include_router(suppliers_router)
 app.include_router(finance_router)
 app.include_router(brokerage_router)
+app.include_router(trading_router)
 
 
 @app.get("/health")

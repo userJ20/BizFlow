@@ -1,7 +1,7 @@
 """brokerage deals: deals with independent buyer/seller legs, cancellation, amount audit trail
 
 Revision ID: f4a5b6c7d8e9
-Revises: e3f4a5b6c7d8
+Revises: 1cb029f9b34b
 Create Date: 2026-12-25 20:41:15.015138
 
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'f4a5b6c7d8e9'
-down_revision: Union[str, Sequence[str], None] = 'e3f4a5b6c7d8'
+down_revision: Union[str, Sequence[str], None] = '1cb029f9b34b'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
