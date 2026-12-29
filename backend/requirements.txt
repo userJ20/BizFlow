@@ -1,10 +1,14 @@
+
 fastapi
 uvicorn[standard]
 sqlalchemy
 alembic
 pydantic-settings
-python-multipart
+psycopg[binary]
 pg8000
+python-multipart
 authlib
 httpx
 itsdangerous
+
+cryptography>=51.0.1

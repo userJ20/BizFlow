@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import AppLayout from "@/components/AppLayout";
+import {
+  createFinanceAccount,
+  getFinanceAccounts,
+  getFinanceAccountBook,
+} from "@/lib/finance-api";
 
 type BankKind = "Money Received" | "Money Paid" | "Cash Deposited" | "Cash Withdrawn" | "Bank Transfer In" | "Bank Transfer Out" | "Bank Interest" | "Bank Charges" | "Bank Reconciliation";
 type BankRecord = {
@@ -21,7 +26,7 @@ type BankRecord = {
   origin: "module" | "manual" | "reconciliation";
 };
 type ManualRecord = BankRecord & { origin: "manual" | "reconciliation" };
-type AccountOpening = { account: string; openingBalance: number };
+type AccountOpening = { account: string; openingBalance: number; backendId?: string };
 type BankBookData = { accounts: AccountOpening[]; manualRecords: ManualRecord[] };
 type UnknownRecord = Record<string, unknown>;
 
@@ -202,6 +207,7 @@ export default function BankBookPage() {
   const [accounts, setAccounts] = useState<AccountOpening[]>([{ account: DEFAULT_ACCOUNT, openingBalance: 0 }]);
   const [manualRecords, setManualRecords] = useState<ManualRecord[]>([]);
   const [moduleRecords, setModuleRecords] = useState<BankRecord[]>([]);
+  const [backendRecords, setBackendRecords] = useState<BankRecord[]>([]);
   const [selectedAccount, setSelectedAccount] = useState(DEFAULT_ACCOUNT);
   const [storageReady, setStorageReady] = useState(false);
   const [message, setMessage] = useState("");
@@ -232,7 +238,7 @@ export default function BankBookPage() {
       const saved = readStored(STORAGE_KEY);
       if (saved) {
         const savedAccounts = asArray(saved.accounts)
-          .map((item) => ({ account: textValue(item, ["account"], DEFAULT_ACCOUNT), openingBalance: numberValue(item, ["openingBalance"]) }))
+          .map((item) => ({ account: textValue(item, ["account"], DEFAULT_ACCOUNT), openingBalance: numberValue(item, ["openingBalance"]), backendId: textValue(item, ["backendId"]) || undefined }))
           .filter((item) => item.account);
         if (savedAccounts.length) {
           setAccounts(savedAccounts);
@@ -271,6 +277,132 @@ export default function BankBookPage() {
     }
   }, [accounts, manualRecords, storageReady]);
 
+  // Attach PostgreSQL account IDs to matching local accounts and load server accounts.
+  // Existing local-only accounts and manual records are preserved.
+  useEffect(() => {
+    if (!storageReady) return;
+
+    let cancelled = false;
+
+    async function loadBackendAccounts() {
+      try {
+        const backendAccounts = await getFinanceAccounts();
+        const backendWithBooks = await Promise.all(
+          backendAccounts
+            .filter((account) => account.kind === "bank")
+            .map(async (account) => {
+              const book = await getFinanceAccountBook(account.id);
+              return {
+                account: account.name,
+                openingBalance: Number(book.opening) || 0,
+                backendId: account.id,
+              } satisfies AccountOpening;
+            }),
+        );
+
+        if (cancelled) return;
+
+        setAccounts((current) => {
+          const merged = [...current];
+
+          backendWithBooks.forEach((backendAccount) => {
+            const existingIndex = merged.findIndex(
+              (item) => item.account.toLowerCase() === backendAccount.account.toLowerCase(),
+            );
+
+            if (existingIndex >= 0) {
+              merged[existingIndex] = {
+                ...merged[existingIndex],
+                openingBalance: backendAccount.openingBalance,
+                backendId: backendAccount.backendId,
+              };
+            } else {
+              merged.push(backendAccount);
+            }
+          });
+
+          return merged;
+        });
+      } catch (error) {
+        if (!cancelled) {
+          setMessage(
+            error instanceof Error
+              ? `Could not load bank accounts from the server: ${error.message}`
+              : "Could not load bank accounts from the server.",
+          );
+        }
+      }
+    }
+
+    void loadBackendAccounts();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [storageReady]);
+
+  // Load payment entries from PostgreSQL for the currently selected bank account.
+  useEffect(() => {
+    if (!storageReady) return;
+
+    const backendId = accounts.find((account) => account.account === selectedAccount)?.backendId;
+    if (typeof backendId !== "string" || backendId.length === 0) {
+      setBackendRecords([]);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadBackendEntries(accountId: string) {
+      try {
+        const book = await getFinanceAccountBook(accountId);
+        if (cancelled) return;
+
+        const records: BankRecord[] = book.entries.map((entry, index) => {
+          const signedAmount = Number(entry.amount) || 0;
+          const isInflow = signedAmount >= 0;
+          const date = normalizeDate(entry.date);
+          const reference = entry.reference || "";
+          const party = entry.party || "";
+          const source = entry.source || "Finance payment";
+
+          return {
+            id: `finance:${accountId}:${index}:${date}:${signedAmount}:${reference}`,
+            source: "Finance",
+            sourceId: `${accountId}:${index}`,
+            account: selectedAccount,
+            kind: isInflow ? "Money Received" : "Money Paid",
+            date,
+            description: source,
+            party,
+            reference,
+            amount: Math.abs(signedAmount),
+            notes: "Read-only entry loaded from the PostgreSQL account book.",
+            createdAt: `${date}T00:00:00.000Z`,
+            origin: "module",
+          };
+        });
+
+        setBackendRecords(records);
+        setMessage("");
+      } catch (error) {
+        if (!cancelled) {
+          setBackendRecords([]);
+          setMessage(
+            error instanceof Error
+              ? `Could not load server transactions: ${error.message}`
+              : "Could not load server transactions.",
+          );
+        }
+      }
+    }
+
+    void loadBackendEntries(backendId);
+    return () => {
+      cancelled = true;
+    };
+  }, [accounts, selectedAccount, storageReady]);
+
   useEffect(() => {
     const refresh = () => refreshModuleRecords();
     const onVisibility = () => { if (document.visibilityState === "visible") refresh(); };
@@ -284,7 +416,30 @@ export default function BankBookPage() {
     };
   }, [refreshModuleRecords]);
 
-  const allRecords = useMemo(() => [...moduleRecords, ...manualRecords], [moduleRecords, manualRecords]);
+  const allRecords = useMemo(() => {
+    // Avoid showing a second copy when a server payment is already represented
+    // by an existing browser-generated module record.
+    const moduleKeys = new Set(moduleRecords.map((record) => [
+      record.date,
+      record.party.trim().toLowerCase(),
+      record.description.trim().toLowerCase(),
+      record.amount.toFixed(2),
+      record.reference.trim().toLowerCase(),
+    ].join("|")));
+
+    const uniqueBackendRecords = backendRecords.filter((record) => {
+      const key = [
+        record.date,
+        record.party.trim().toLowerCase(),
+        record.description.trim().toLowerCase(),
+        record.amount.toFixed(2),
+        record.reference.trim().toLowerCase(),
+      ].join("|");
+      return !moduleKeys.has(key);
+    });
+
+    return [...moduleRecords, ...uniqueBackendRecords, ...manualRecords];
+  }, [backendRecords, manualRecords, moduleRecords]);
   const accountOpening = accounts.find((account) => account.account === selectedAccount)?.openingBalance ?? 0;
   const selectedRecords = useMemo(() => allRecords.filter((record) => record.account === selectedAccount), [allRecords, selectedAccount]);
   const ordered = useMemo(() => [...selectedRecords].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)), [selectedRecords]);
@@ -307,24 +462,47 @@ export default function BankBookPage() {
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
   }, [selectedRecords, typeFilter, fromDate, toDate, search]);
 
-  function addAccount(event: FormEvent<HTMLFormElement>) {
+  async function addAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = accountName.trim();
     const opening = Number(openingDraft);
+
     if (!name || !Number.isFinite(opening) || opening < 0) {
       setMessage("Enter an account name and a valid opening balance.");
       return;
     }
+
     if (accounts.some((account) => account.account.toLowerCase() === name.toLowerCase())) {
       setMessage("An account with this name already exists.");
       return;
     }
-    setAccounts((current) => [...current, { account: name, openingBalance: opening }]);
-    setSelectedAccount(name);
-    setAccountName("");
-    setOpeningDraft("0");
-    setShowAccountForm(false);
-    setMessage("Bank account added.");
+
+    try {
+      const created = await createFinanceAccount({
+        name,
+        kind: "bank",
+        opening_balance: opening,
+      });
+
+      const newAccount: AccountOpening = {
+        account: name,
+        openingBalance: opening,
+        backendId: created.id,
+      };
+
+      setAccounts((current) => [...current, newAccount]);
+      setSelectedAccount(name);
+      setAccountName("");
+      setOpeningDraft("0");
+      setShowAccountForm(false);
+      setMessage("Bank account saved to PostgreSQL.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? `Could not save bank account: ${error.message}`
+          : "Could not save bank account to the server.",
+      );
+    }
   }
 
   function addEntry(event: FormEvent<HTMLFormElement>) {
@@ -436,13 +614,13 @@ export default function BankBookPage() {
 
         {message && <div className="flex items-center justify-between rounded-lg border border-[#303831] bg-[#151a16] px-4 py-3 text-sm text-[#8bd4a8]"><span>{message}</span><button type="button" onClick={() => setMessage("")} aria-label="Dismiss message">×</button></div>}
 
-        <section className="rounded-2xl border border-[#285b3b] bg-gradient-to-br from-[#14271b] to-[#101512] p-6">
+        <section className="rounded-2xl border border-[#285b3b] bg-linear-to-br from-[#14271b] to-[#101512] p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div><p className="text-sm text-[#a6c7b0]">BANK BALANCE</p><p className="mt-3 text-3xl font-semibold tracking-tight text-white tabular-nums">{money(closingBalance)}</p><p className="mt-1 text-xs text-[#91a99a]">{selectedAccount} · opening balance + recorded bank movements</p></div>
             <div className="flex flex-wrap gap-2"><button type="button" className={secondaryButton} onClick={() => { setPhysicalBalance(closingBalance.toFixed(2)); setShowReconcileForm((value) => !value); }}>Reconcile statement</button><button type="button" className={primaryButton} onClick={() => { setEntryDate(today()); setShowEntryForm((value) => !value); }}>+ Add bank transaction</button></div>
           </div>
           <div className="mt-5 flex flex-wrap gap-2">
-            <label className="text-xs text-[#a6c7b0]">Select account<select className={`${inputClass} mt-1 min-w-[240px]`} value={selectedAccount} onChange={(e) => setSelectedAccount(e.target.value)}>{accounts.map((account) => <option key={account.account} value={account.account}>{account.account}</option>)}</select></label>
+            <label className="text-xs text-[#a6c7b0]">Select account<select className={`${inputClass} mt-1 min-w-60`} value={selectedAccount} onChange={(e) => setSelectedAccount(e.target.value)}>{accounts.map((account) => <option key={account.account} value={account.account}>{account.account}</option>)}</select></label>
           </div>
           <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-[#31533c] bg-[#102017]/70 p-4"><p className="text-xs text-[#9bb5a1]">Opening balance</p><p className="mt-2 text-lg font-semibold text-white">{money(accountOpening)}</p></div>
@@ -468,7 +646,7 @@ export default function BankBookPage() {
         <section className={cardClass}>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-base font-semibold">Bank Transactions</h2><p className="mt-1 text-xs text-[#788279]">{filtered.length} record(s) · module-generated entries are read-only</p></div><button type="button" className={secondaryButton} onClick={refreshModuleRecords}>Refresh module records</button></div>
           <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"><input className={inputClass} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search description, party, UTR..." /><select className={inputClass} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}><option value="All">All transaction types</option>{(["Money Received","Money Paid","Cash Deposited","Cash Withdrawn","Bank Transfer In","Bank Transfer Out","Bank Interest","Bank Charges","Bank Reconciliation"] as BankKind[]).map((kind) => <option key={kind}>{kind}</option>)}</select><input className={inputClass} type="date" aria-label="From date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} /><input className={inputClass} type="date" aria-label="To date" value={toDate} onChange={(e) => setToDate(e.target.value)} /></div>
-          <div className="overflow-x-auto"><table className="w-full min-w-[1100px] text-left text-sm"><thead className="text-xs text-[#7e887f]"><tr className="border-b border-[#252b26]">{["Date","Source","Type","Description","Party / Reference","Money In","Money Out","Balance","Record"].map((heading) => <th key={heading} className="whitespace-nowrap px-3 py-3 font-medium">{heading}</th>)}</tr></thead><tbody>
+          <div className="overflow-x-auto"><table className="w-full min-w-275 text-left text-sm"><thead className="text-xs text-[#7e887f]"><tr className="border-b border-[#252b26]">{["Date","Source","Type","Description","Party / Reference","Money In","Money Out","Balance","Record"].map((heading) => <th key={heading} className="whitespace-nowrap px-3 py-3 font-medium">{heading}</th>)}</tr></thead><tbody>
             {filtered.map((record) => { const value = impact(record); return <tr key={record.id} className="border-b border-[#252b26] hover:bg-[#171d18]"><td className="whitespace-nowrap px-3 py-3">{record.date}</td><td className="px-3 py-3 text-xs">{record.source}</td><td className="px-3 py-3 text-xs">{record.kind}{isNeutralTransfer(record) && <div className="mt-1 text-[#d7bc82]">Neutral transfer</div>}</td><td className="px-3 py-3">{record.description}</td><td className="px-3 py-3"><div>{record.party || "—"}</div><div className="mt-1 text-xs text-[#788279]">{record.reference || "—"}</div></td><td className="whitespace-nowrap px-3 py-3 text-[#70d59a]">{value > 0 ? money(value) : "—"}</td><td className="whitespace-nowrap px-3 py-3 text-[#e5a08a]">{value < 0 ? money(Math.abs(value)) : "—"}</td><td className="whitespace-nowrap px-3 py-3 font-medium">{money(runningBalances.get(record.id) ?? 0)}</td><td className="px-3 py-3">{record.origin === "module" ? <span className="text-xs text-[#8bd4a8]">Automatic</span> : <button type="button" className="text-xs text-[#d99583]" onClick={() => deleteManual(record)}>Delete</button>}</td></tr>; })}
             {filtered.length === 0 && <tr><td colSpan={9} className="py-10 text-center text-sm text-[#788279]">No bank transactions match these filters.</td></tr>}
           </tbody></table></div>

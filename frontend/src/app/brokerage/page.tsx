@@ -1,505 +1,549 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
-type PaymentStatus = "Pending" | "Partially Paid" | "Paid";
-type DealStatus = "Pending" | "Completed" | "Cancelled";
-type BrokerageType = "percentage" | "fixed";
+import PartySelect from "@/components/PartySelect";
+import PaymentTermsField from "@/components/PaymentTermsField";
+import { api, ApiError } from "@/lib/api";
+
 type BrokerageDeal = {
-    id: number;
-    reference: string;
-    buyer: string;
-    seller: string;
-    quality: string;
-    sieve: string;
-    pieces: number;
-    carats: number;
-    rate: number;
-    dealValue: number;
-    brokerageType: BrokerageType;
-    brokerageRate: number;
-    brokerageEarned: number;
-    dealDate: string;
-    paymentTerms: string;
-    dueDate: string;
-    notes: string;
-    dealStatus: DealStatus;
-    buyerPaymentStatus: PaymentStatus;
-    sellerPaymentStatus: PaymentStatus;
-    brokerageReceived: number;
+  id: string;
+  deal_date: string;
+  due_date: string | null;
+  buyer_name: string;
+  seller_name: string;
+  currency: "INR" | "USD";
+  exchange_rate: string | null;
+  total_carats: string;
+  rate_per_carat: string;
+  gross_amount: string;
+  discount_amount: string;
+  final_amount: string;
+  inr_final_amount: string;
+  brokerage_percent: string;
+  brokerage_amount: string;
+  inr_brokerage_amount: string;
+  brokerage_payer: "seller" | "buyer";
+  is_collaboration: boolean;
+  collaborator_name: string | null;
+  collaborator_share: string | null;
+  primary_broker_share: string;
 };
-type Receipt = {
-    id: number;
-    date: string;
-    amount: number;
-    note: string;
-};
-type StoredData = {
-    deals: BrokerageDeal[];
-    receipts: Record<number, Receipt[]>;
-};
-const STORAGE_KEY = "bizflow.brokerage.v1";
-const money = (value: number) => new Intl.NumberFormat("en-IN", {
+
+const cardClass = "rounded-xl border border-[#252b26] bg-[#111512] p-4 sm:p-5";
+const inputClass =
+  "mt-1.5 w-full min-w-0 rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2 text-sm text-white outline-none focus:border-[#389966]";
+const buttonClass =
+  "w-full rounded-lg bg-[#26774b] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#318c5b] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto";
+
+const DISCOUNT_PRESETS = ["1", "2", "3", "5", "7.5", "10"];
+
+const fmtMoney = (v: number | string, currency: "INR" | "USD" = "INR") =>
+  new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
     style: "currency",
-    currency: "INR",
+    currency,
     maximumFractionDigits: 2,
-}).format(Number.isFinite(value) ? value : 0);
-const inputClass = "mt-2 w-full rounded-lg border border-[#303831] bg-[#0d100e] px-3 py-2.5 text-sm text-white outline-none focus:border-[#389966]";
-const cardClass = "rounded-xl border border-[#252b26] bg-[#111512] p-5";
-const buttonClass = "rounded-lg bg-[#26774b] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#318c5b] disabled:cursor-not-allowed disabled:opacity-50";
-const mutedLabel = "block text-xs text-[#aab3aa]";
-function statusForReceipt(received: number, earned: number): PaymentStatus {
-    if (received <= 0)
-        return "Pending";
-    if (received + 0.005 >= earned)
-        return "Paid";
-    return "Partially Paid";
-}
+  }).format(Number(v) || 0);
+
 export default function BrokeragePage() {
-    const [deals, setDeals] = useState<BrokerageDeal[]>([]);
-    const [receipts, setReceipts] = useState<Record<number, Receipt[]>>({});
-    const [selectedId, setSelectedId] = useState<number | null>(null);
-    const [storageReady, setStorageReady] = useState(false);
-    const [message, setMessage] = useState("");
-    const [reference, setReference] = useState("");
-    const [buyer, setBuyer] = useState("");
-    const [seller, setSeller] = useState("");
-    const [quality, setQuality] = useState("");
-    const [sieve, setSieve] = useState("");
-    const [pieces, setPieces] = useState("");
-    const [carats, setCarats] = useState("");
-    const [rate, setRate] = useState("");
-    const [brokerageType, setBrokerageType] = useState<BrokerageType>("percentage");
-    const [brokerageRate, setBrokerageRate] = useState("1");
-    const [dealDate, setDealDate] = useState("");
-    const [paymentTerms, setPaymentTerms] = useState("");
-    const [dueDate, setDueDate] = useState("");
-    const [notes, setNotes] = useState("");
-    const [dealStatus, setDealStatus] = useState<DealStatus>("Pending");
-    const [buyerPaymentStatus, setBuyerPaymentStatus] = useState<PaymentStatus>("Pending");
-    const [sellerPaymentStatus, setSellerPaymentStatus] = useState<PaymentStatus>("Pending");
-    const [receiptAmount, setReceiptAmount] = useState("");
-    const [receiptNote, setReceiptNote] = useState("");
+  const [deals, setDeals] = useState<BrokerageDeal[]>([]);
+  const [buyerId, setBuyerId] = useState<string | null>(null);
+  const [buyerName, setBuyerName] = useState("");
+  const [sellerId, setSellerId] = useState<string | null>(null);
+  const [sellerName, setSellerName] = useState("");
 
-    useEffect(() => {
-        try {
-            const saved = localStorage.getItem(STORAGE_KEY);
-            if (saved) {
-                const parsed = JSON.parse(saved) as Partial<StoredData>;
-                if (Array.isArray(parsed.deals)) {
-                    setDeals(parsed.deals);
-                    setReceipts(parsed.receipts && typeof parsed.receipts === "object"
-                        ? parsed.receipts
-                        : {});
-                } else {
-                    setMessage("Saved brokerage data has an unexpected format. Existing data was left untouched.");
-                }
-            }
-        }
-        catch {
-            setMessage("Could not load brokerage data from this browser.");
-        }
-        finally {
-            setStorageReady(true);
-        }
-    }, []);
+  const [currency, setCurrency] = useState<"INR" | "USD">("INR");
+  const [exchangeRate, setExchangeRate] = useState("");
+  const [totalCarats, setTotalCarats] = useState("");
+  const [ratePerCarat, setRatePerCarat] = useState("");
 
-    useEffect(() => {
-        setDealDate(new Date().toISOString().slice(0, 10));
-    }, []);
-    useEffect(() => {
-        if (!storageReady)
-            return;
-        try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({ deals, receipts }));
-        }
-        catch {
-            setMessage("Could not save brokerage data. Browser storage may be unavailable or full.");
-        }
-    }, [deals, receipts, storageReady]);
-    const selectedDeal = deals.find((deal) => deal.id === selectedId) ?? null;
-    const previewDealValue = Number(carats) * Number(rate);
-    const previewBrokerage = brokerageType === "percentage"
-        ? (previewDealValue * Number(brokerageRate)) / 100
-        : Number(brokerageRate);
-    const totals = useMemo(() => deals.reduce((result, deal) => ({
-        dealValue: result.dealValue + deal.dealValue,
-        earned: result.earned + deal.brokerageEarned,
-        received: result.received + deal.brokerageReceived,
-        outstanding: result.outstanding +
-            Math.max(0, deal.brokerageEarned - deal.brokerageReceived),
-    }), { dealValue: 0, earned: 0, received: 0, outstanding: 0 }), [deals]);
-    function createDeal(event: React.FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        const pieceCount = Number(pieces);
-        const caratWeight = Number(carats);
-        const dealRate = Number(rate);
-        const brokerageValue = Number(brokerageRate);
-        const value = caratWeight * dealRate;
-        const earned = brokerageType === "percentage"
-            ? (value * brokerageValue) / 100
-            : brokerageValue;
-        if (!reference.trim() ||
-            !buyer.trim() ||
-            !seller.trim() ||
-            !quality.trim() ||
-            !sieve.trim() ||
-            !Number.isInteger(pieceCount) ||
-            pieceCount <= 0 ||
-            !Number.isFinite(caratWeight) ||
-            caratWeight <= 0 ||
-            !Number.isFinite(dealRate) ||
-            dealRate <= 0 ||
-            !Number.isFinite(brokerageValue) ||
-            brokerageValue <= 0 ||
-            !Number.isFinite(earned) ||
-            earned <= 0 ||
-            !dealDate) {
-            setMessage("Complete the required fields with valid positive values.");
-            return;
-        }
-        if (deals.some((deal) => deal.reference.toLowerCase() === reference.trim().toLowerCase())) {
-            setMessage("This deal reference already exists.");
-            return;
-        }
-        const deal: BrokerageDeal = {
-            id: Date.now(),
-            reference: reference.trim(),
-            buyer: buyer.trim(),
-            seller: seller.trim(),
-            quality: quality.trim(),
-            sieve: sieve.trim(),
-            pieces: pieceCount,
-            carats: caratWeight,
-            rate: dealRate,
-            dealValue: value,
-            brokerageType,
-            brokerageRate: brokerageValue,
-            brokerageEarned: earned,
-            dealDate,
-            paymentTerms: paymentTerms.trim(),
-            dueDate,
-            notes: notes.trim(),
-            dealStatus,
-            buyerPaymentStatus,
-            sellerPaymentStatus,
-            brokerageReceived: 0,
-        };
-        setDeals((current) => [deal, ...current]);
-        setSelectedId(deal.id);
-        setReference("");
-        setBuyer("");
-        setSeller("");
-        setQuality("");
-        setSieve("");
-        setPieces("");
-        setCarats("");
-        setRate("");
-        setBrokerageRate(brokerageType === "percentage" ? "1" : "");
-        setPaymentTerms("");
-        setDueDate("");
-        setNotes("");
-        setDealStatus("Pending");
-        setBuyerPaymentStatus("Pending");
-        setSellerPaymentStatus("Pending");
-        setMessage("Brokerage deal created.");
-    }
-    function recordReceipt(event: React.FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        if (!selectedDeal)
-            return;
-        const amount = Number(receiptAmount);
-        const outstanding = Math.max(0, selectedDeal.brokerageEarned - selectedDeal.brokerageReceived);
-        if (receiptAmount.trim() === "" ||
-            !Number.isFinite(amount) ||
-            amount <= 0 ||
-            amount > outstanding + 0.005) {
-            setMessage(`Enter an amount greater than zero and no more than ${money(outstanding)}.`);
-            return;
-        }
-        const receipt: Receipt = {
-            id: Date.now(),
-            date: new Date().toISOString().slice(0, 10),
-            amount,
-            note: receiptNote.trim(),
-        };
-        setReceipts((current) => ({
-            ...current,
-            [selectedDeal.id]: [...(current[selectedDeal.id] ?? []), receipt],
-        }));
-        setDeals((current) => current.map((deal) => deal.id === selectedDeal.id
-            ? {
-                ...deal,
-                brokerageReceived: Math.min(deal.brokerageEarned, deal.brokerageReceived + amount),
-            }
-            : deal));
-        setReceiptAmount("");
-        setReceiptNote("");
-        setMessage("Brokerage receipt recorded.");
-    }
-    function updateDealStatus<K extends "dealStatus" | "buyerPaymentStatus" | "sellerPaymentStatus">(field: K, value: BrokerageDeal[K]) {
-        if (!selectedDeal)
-            return;
-        setDeals((current) => current.map((deal) => deal.id === selectedDeal.id ? { ...deal, [field]: value } : deal));
-    }
-    return (<AppLayout>
-      <main className="mx-auto max-w-[1600px] space-y-6 p-7">
-        {!storageReady && (<p className="text-xs text-[#8e988f]">Loading brokerage records...</p>)}
+  const [discountType, setDiscountType] = useState<"percent" | "fixed">("percent");
+  const [discountValue, setDiscountValue] = useState("0");
 
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-sm text-[#8e988f]">Business / Brokerage</p>
-            <h1 className="mt-1 text-2xl font-semibold">Brokerage Management</h1>
-            <p className="mt-1 text-sm text-[#788279]">
-              Track buyer-seller deals and brokerage earnings independently.
-            </p>
-          </div>
-          <span className="rounded-lg border border-[#303831] px-3 py-2 text-xs text-[#8e988f]">
-            Frontend prototype
-          </span>
+  const [brokeragePercent, setBrokeragePercent] = useState("1");
+  const [brokeragePayer, setBrokeragePayer] = useState<"seller" | "buyer">("seller");
+
+  const [isCollaboration, setIsCollaboration] = useState(false);
+  const [collaboratorName, setCollaboratorName] = useState("");
+  const [collaboratorContact, setCollaboratorContact] = useState("");
+  const [collabSplitType, setCollabSplitType] = useState<"percent" | "fixed">("percent");
+  const [collabSplitValue, setCollabSplitValue] = useState("50");
+  const [collaborationNotes, setCollaborationNotes] = useState("");
+
+  const [dealDate, setDealDate] = useState("");
+  const [termsDays, setTermsDays] = useState("0");
+  const [termsMode, setTermsMode] = useState<"days" | "specific">("days");
+  const [specificDueDate, setSpecificDueDate] = useState("");
+
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const loadDeals = useCallback(async () => {
+    try {
+      const rows = await api.get<BrokerageDeal[]>("/api/brokerage");
+      setDeals(rows);
+    } catch (err) {
+      setMessage(err instanceof ApiError ? err.message : "Failed to load brokerage deals.");
+    }
+  }, []);
+
+  useEffect(() => {
+    const today = new Date();
+    const localDate = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, "0"),
+      String(today.getDate()).padStart(2, "0"),
+    ].join("-");
+    setDealDate(localDate);
+    void loadDeals();
+  }, [loadDeals]);
+
+  const calc = useMemo(() => {
+    const carats = Number(totalCarats) || 0;
+    const rpc = Number(ratePerCarat) || 0;
+    const fx = currency === "USD" ? Number(exchangeRate) || 0 : 1;
+    const gross = Math.round(carats * rpc * 100) / 100;
+
+    const dVal = Number(discountValue) || 0;
+    const discountAmt =
+      discountType === "percent"
+        ? Math.round(gross * (dVal / 100) * 100) / 100
+        : Math.round(dVal * 100) / 100;
+    const finalAmt = Math.max(0, Math.round((gross - discountAmt) * 100) / 100);
+    const inrFinal = currency === "INR" ? finalAmt : Math.round(finalAmt * fx * 100) / 100;
+
+    const brokPct = Number(brokeragePercent) || 0;
+    const brokAmt = Math.round(finalAmt * (brokPct / 100) * 100) / 100;
+    const inrBrok = currency === "INR" ? brokAmt : Math.round(brokAmt * fx * 100) / 100;
+
+    const cVal = Number(collabSplitValue) || 0;
+    const collabShare = !isCollaboration
+      ? 0
+      : collabSplitType === "percent"
+        ? Math.round(brokAmt * (cVal / 100) * 100) / 100
+        : Math.round(cVal * 100) / 100;
+    const primaryShare = Math.max(0, Math.round((brokAmt - collabShare) * 100) / 100);
+
+    return {
+      gross,
+      discountAmt,
+      finalAmt,
+      inrFinal,
+      brokAmt,
+      inrBrok,
+      collabShare,
+      primaryShare,
+    };
+  }, [
+    totalCarats,
+    ratePerCarat,
+    currency,
+    exchangeRate,
+    discountType,
+    discountValue,
+    brokeragePercent,
+    isCollaboration,
+    collabSplitType,
+    collabSplitValue,
+  ]);
+
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setMessage("");
+    if (currency === "USD" && (!exchangeRate || Number(exchangeRate) <= 0)) {
+      setMessage("Please enter a valid manual USD-to-INR exchange rate.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await api.post("/api/brokerage", {
+        deal_date: dealDate || undefined,
+        payment_terms_days: termsMode === "days" ? Number(termsDays) || 0 : null,
+        due_date: termsMode === "specific" && specificDueDate ? specificDueDate : null,
+        buyer_name: buyerName.trim(),
+        buyer_customer_id: buyerId,
+        seller_name: sellerName.trim(),
+        seller_supplier_id: sellerId,
+        currency,
+        exchange_rate: currency === "USD" ? exchangeRate : null,
+        total_carats: totalCarats,
+        rate_per_carat: ratePerCarat,
+        discount_type: discountType,
+        discount_value: discountValue || "0",
+        brokerage_percent: brokeragePercent,
+        brokerage_payer: brokeragePayer,
+        is_collaboration: isCollaboration,
+        collaborator_name: isCollaboration ? collaboratorName.trim() : null,
+        collaborator_contact: isCollaboration ? collaboratorContact.trim() || null : null,
+        collaborator_split_type: isCollaboration ? collabSplitType : null,
+        collaborator_split_value: isCollaboration ? collabSplitValue || "0" : null,
+        collaboration_notes: isCollaboration ? collaborationNotes.trim() || null : null,
+      });
+      setMessage("Brokerage deal saved and synced to Payments.");
+      await loadDeals();
+    } catch (err) {
+      setMessage(err instanceof ApiError ? err.message : "Failed to save brokerage deal.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <AppLayout>
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-xl font-semibold text-white">Brokerage</h1>
+          <p className="text-sm text-neutral-400">
+            Stone valuation, discounts, INR/USD conversion, collaboration splits, and Finance sync.
+          </p>
         </div>
 
-        {message && (<div className="flex items-center justify-between rounded-lg border border-[#303831] bg-[#151a16] px-4 py-3 text-sm text-[#8bd4a8]">
-            <span>{message}</span>
-            <button onClick={() => setMessage("")} aria-label="Dismiss message">×</button>
-          </div>)}
-
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {[
-            ["Total Deal Value", money(totals.dealValue)],
-            ["Brokerage Earned", money(totals.earned)],
-            ["Brokerage Received", money(totals.received)],
-            ["Outstanding Brokerage", money(totals.outstanding)],
-        ].map(([label, value]) => (<div className={cardClass} key={label}>
-              <p className="text-xs text-[#939d94]">{label}</p>
-              <p className="mt-3 text-xl font-semibold tabular-nums">{value}</p>
-            </div>))}
-        </section>
-
-        <section className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(340px,0.85fr)]">
-          <form onSubmit={createDeal} className={cardClass}>
-            <h2 className="text-base font-semibold">Create Brokerage Deal</h2>
-            <p className="mt-1 text-xs text-[#7e887f]">
-              Enter the underlying diamond deal and the separate brokerage arrangement.
-            </p>
-
-            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className={mutedLabel}>
-                Deal Reference *
-                <input className={inputClass} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="e.g. BR-001" required/>
-              </label>
-              <label className={mutedLabel}>
-                Deal Date *
-                <input className={inputClass} type="date" value={dealDate} onChange={(e) => setDealDate(e.target.value)} required/>
-              </label>
-              <label className={mutedLabel}>
-                Buyer *
-                <input className={inputClass} value={buyer} onChange={(e) => setBuyer(e.target.value)} placeholder="Buyer name / business" required/>
-              </label>
-              <label className={mutedLabel}>
-                Seller *
-                <input className={inputClass} value={seller} onChange={(e) => setSeller(e.target.value)} placeholder="Seller name / business" required/>
-              </label>
-              <label className={mutedLabel}>
-                Diamond Quality *
-                <input className={inputClass} value={quality} onChange={(e) => setQuality(e.target.value)} placeholder="e.g. VVS / VS / SI" required/>
-              </label>
-              <label className={mutedLabel}>
-                Size / Sieve *
-                <input className={inputClass} value={sieve} onChange={(e) => setSieve(e.target.value)} placeholder="e.g. 1–2" required/>
-              </label>
-              <label className={mutedLabel}>
-                Pieces *
-                <input className={inputClass} type="number" min="1" step="1" value={pieces} onChange={(e) => setPieces(e.target.value)} required/>
-              </label>
-              <label className={mutedLabel}>
-                Carats *
-                <input className={inputClass} type="number" min="0.001" step="0.001" value={carats} onChange={(e) => setCarats(e.target.value)} required/>
-              </label>
-              <label className={mutedLabel}>
-                Deal Rate (₹ / carat) *
-                <input className={inputClass} type="number" min="0.01" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} required/>
-              </label>
-              <label className={mutedLabel}>
-                Deal Value (calculated)
-                <input className={inputClass} value={money(previewDealValue)} readOnly/>
-              </label>
-            </div>
-
-            <div className="mt-6 border-t border-[#252b26] pt-5">
-              <h3 className="text-sm font-semibold">Brokerage Earnings</h3>
-              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <label className={mutedLabel}>
-                  Brokerage Type
-                  <select className={inputClass} value={brokerageType} onChange={(e) => setBrokerageType(e.target.value as BrokerageType)}>
-                    <option value="percentage">Percentage of deal value</option>
-                    <option value="fixed">Fixed amount</option>
-                  </select>
-                </label>
-                <label className={mutedLabel}>
-                  {brokerageType === "percentage" ? "Brokerage Percentage (%)" : "Fixed Brokerage (₹)"}
-                  <input className={inputClass} type="number" min="0.001" step="0.001" value={brokerageRate} onChange={(e) => setBrokerageRate(e.target.value)} required/>
-                </label>
-                <label className={mutedLabel}>
-                  Brokerage Earned (calculated)
-                  <input className={inputClass} value={money(Number.isFinite(previewBrokerage) ? previewBrokerage : 0)} readOnly/>
-                </label>
-                <label className={mutedLabel}>
-                  Payment Terms
-                  <input className={inputClass} value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} placeholder="e.g. Within 15 days"/>
-                </label>
-                <label className={mutedLabel}>
-                  Due Date
-                  <input className={inputClass} type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)}/>
-                </label>
-                <label className={mutedLabel}>
-                  Deal Completion Status
-                  <select className={inputClass} value={dealStatus} onChange={(e) => setDealStatus(e.target.value as DealStatus)}>
-                    <option>Pending</option>
-                    <option>Completed</option>
-                    <option>Cancelled</option>
-                  </select>
-                </label>
-                <label className={mutedLabel}>
-                  Buyer Payment Status
-                  <select className={inputClass} value={buyerPaymentStatus} onChange={(e) => setBuyerPaymentStatus(e.target.value as PaymentStatus)}>
-                    <option>Pending</option>
-                    <option>Partially Paid</option>
-                    <option>Paid</option>
-                  </select>
-                </label>
-                <label className={mutedLabel}>
-                  Seller Payment Status
-                  <select className={inputClass} value={sellerPaymentStatus} onChange={(e) => setSellerPaymentStatus(e.target.value as PaymentStatus)}>
-                    <option>Pending</option>
-                    <option>Partially Paid</option>
-                    <option>Paid</option>
-                  </select>
-                </label>
-              </div>
-              <label className={`${mutedLabel} mt-4`}>
-                Notes
-                <textarea className={inputClass} rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Additional deal details..."/>
-              </label>
-            </div>
-
-            <button className={`${buttonClass} mt-5 w-full`} type="submit">
-              Create Brokerage Deal
-            </button>
-          </form>
-
-          <div className="space-y-5">
-            <section className={cardClass}>
-              <h2 className="text-base font-semibold">Selected Deal</h2>
-              {selectedDeal ? (<>
-                  <p className="mt-1 text-xs text-[#7e887f]">{selectedDeal.reference} · {selectedDeal.buyer} ↔ {selectedDeal.seller}</p>
-                  <div className="mt-4 grid grid-cols-2 gap-4">
-                    <div>
-                      <p className="text-xs text-[#7e887f]">Deal value</p>
-                      <p className="mt-1 font-semibold">{money(selectedDeal.dealValue)}</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-[#7e887f]">Brokerage earned</p>
-                      <p className="mt-1 font-semibold">{money(selectedDeal.brokerageEarned)}</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-[#7e887f]">Received</p>
-                      <p className="mt-1 font-semibold text-[#70d59a]">{money(selectedDeal.brokerageReceived)}</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-[#7e887f]">Outstanding</p>
-                      <p className="mt-1 font-semibold text-[#e5c46c]">{money(Math.max(0, selectedDeal.brokerageEarned - selectedDeal.brokerageReceived))}</p>
-                    </div>
-                  </div>
-                  <div className="mt-5 grid grid-cols-1 gap-3">
-                    <label className={mutedLabel}>
-                      Deal Completion Status
-                      <select className={inputClass} value={selectedDeal.dealStatus} onChange={(e) => updateDealStatus("dealStatus", e.target.value as DealStatus)}>
-                        <option>Pending</option><option>Completed</option><option>Cancelled</option>
-                      </select>
-                    </label>
-                    <label className={mutedLabel}>
-                      Buyer Payment Status
-                      <select className={inputClass} value={selectedDeal.buyerPaymentStatus} onChange={(e) => updateDealStatus("buyerPaymentStatus", e.target.value as PaymentStatus)}>
-                        <option>Pending</option><option>Partially Paid</option><option>Paid</option>
-                      </select>
-                    </label>
-                    <label className={mutedLabel}>
-                      Seller Payment Status
-                      <select className={inputClass} value={selectedDeal.sellerPaymentStatus} onChange={(e) => updateDealStatus("sellerPaymentStatus", e.target.value as PaymentStatus)}>
-                        <option>Pending</option><option>Partially Paid</option><option>Paid</option>
-                      </select>
-                    </label>
-                  </div>
-                  <form onSubmit={recordReceipt} className="mt-5 border-t border-[#252b26] pt-5">
-                    <h3 className="text-sm font-semibold">Record Brokerage Receipt</h3>
-                    <p className="mt-1 text-xs text-[#7e887f]">Record full or partial brokerage received from this deal.</p>
-                    <label className={`${mutedLabel} mt-4`}>
-                      Amount Received (₹)
-                      <input className={inputClass} type="number" min="0.01" step="0.01" max={Math.max(0, selectedDeal.brokerageEarned - selectedDeal.brokerageReceived)} value={receiptAmount} onChange={(e) => setReceiptAmount(e.target.value)} placeholder="Enter amount received" required/>
-                    </label>
-                    <label className={`${mutedLabel} mt-3`}>
-                      Receipt Note
-                      <input className={inputClass} value={receiptNote} onChange={(e) => setReceiptNote(e.target.value)} placeholder="Optional reference / note"/>
-                    </label>
-                    <button className={`${buttonClass} mt-4 w-full`} type="submit" disabled={selectedDeal.brokerageReceived + 0.005 >= selectedDeal.brokerageEarned}>
-                      Record Receipt
-                    </button>
-                    <p className="mt-3 text-xs text-[#8e988f]">
-                      Brokerage payment status: <span className="font-medium text-[#8bd4a8]">{statusForReceipt(selectedDeal.brokerageReceived, selectedDeal.brokerageEarned)}</span>
-                    </p>
-                  </form>
-                  <div className="mt-5 border-t border-[#252b26] pt-4">
-                    <h3 className="text-sm font-semibold">Receipt History</h3>
-                    {(receipts[selectedDeal.id] ?? []).length ? (<div className="mt-2 space-y-2">
-                        {(receipts[selectedDeal.id] ?? []).map((receipt) => (<div key={receipt.id} className="flex items-start justify-between gap-3 rounded-lg bg-[#0d100e] p-3 text-xs">
-                            <div><p>{receipt.date}</p><p className="mt-1 text-[#788279]">{receipt.note || "Brokerage receipt"}</p></div>
-                            <strong className="text-[#70d59a]">{money(receipt.amount)}</strong>
-                          </div>))}
-                      </div>) : (<p className="mt-2 text-xs text-[#788279]">No brokerage receipts recorded.</p>)}
-                  </div>
-                </>) : (<p className="mt-3 text-sm text-[#788279]">Select a deal from the register to view details and record brokerage receipts.</p>)}
-            </section>
+        {message && (
+          <div className="rounded-lg border border-[#2f4536] bg-[#142018] px-4 py-2.5 text-sm text-[#8be0ac]">
+            {message}
           </div>
-        </section>
+        )}
 
-        <section className={cardClass}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <form onSubmit={handleSubmit} className={`${cardClass} space-y-5`}>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <PartySelect
+              kind="customer"
+              label="Buyer (Customer)"
+              valueId={buyerId}
+              valueName={buyerName}
+              onChange={(id, name) => {
+                setBuyerId(id);
+                setBuyerName(name);
+              }}
+              required
+            />
+            <PartySelect
+              kind="supplier"
+              label="Seller (Supplier)"
+              valueId={sellerId}
+              valueName={sellerName}
+              onChange={(id, name) => {
+                setSellerId(id);
+                setSellerName(name);
+              }}
+              required
+            />
             <div>
-              <h2 className="text-base font-semibold">Brokerage Deal Register</h2>
-              <p className="mt-1 text-xs text-[#7e887f]">Select a deal to inspect its statuses and brokerage receipts.</p>
+              <label className="block text-xs font-medium text-neutral-300">Currency</label>
+              <select
+                className={inputClass}
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as "INR" | "USD")}
+              >
+                <option value="INR">INR (₹)</option>
+                <option value="USD">USD ($)</option>
+              </select>
             </div>
-            <span className="text-xs text-[#8e988f]">{deals.length} deal(s)</span>
+            {currency === "USD" && (
+              <div>
+                <label className="block text-xs font-medium text-neutral-300">
+                  Manual USD → INR Rate *
+                </label>
+                <input
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  required
+                  className={inputClass}
+                  value={exchangeRate}
+                  onChange={(e) => setExchangeRate(e.target.value)}
+                  placeholder="e.g. 84.50"
+                />
+              </div>
+            )}
           </div>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left text-sm">
-              <thead className="text-xs text-[#7e887f]">
-                <tr className="border-b border-[#252b26]">
-                  {["Reference", "Buyer", "Seller", "Carats", "Deal Value", "Brokerage", "Received", "Outstanding", "Deal Status", "Brokerage Status"].map((heading) => (<th key={heading} className="whitespace-nowrap px-3 py-3 font-medium">{heading}</th>))}
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="block text-xs font-medium text-neutral-300">Total Carats *</label>
+              <input
+                type="number"
+                step="0.001"
+                min="0.001"
+                required
+                className={inputClass}
+                value={totalCarats}
+                onChange={(e) => setTotalCarats(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-neutral-300">
+                Rate per Carat ({currency}) *
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                className={inputClass}
+                value={ratePerCarat}
+                onChange={(e) => setRatePerCarat(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-neutral-300">Discount Type</label>
+              <select
+                className={inputClass}
+                value={discountType}
+                onChange={(e) => setDiscountType(e.target.value as "percent" | "fixed")}
+              >
+                <option value="percent">Percentage (%)</option>
+                <option value="fixed">Fixed Amount ({currency})</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-neutral-300">
+                Discount {discountType === "percent" ? "(%)" : `(${currency})`}
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                className={inputClass}
+                value={discountValue}
+                onChange={(e) => setDiscountValue(e.target.value)}
+              />
+              {discountType === "percent" && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {DISCOUNT_PRESETS.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setDiscountValue(p)}
+                      className={`rounded px-2 py-0.5 text-[11px] ${
+                        discountValue === p
+                          ? "bg-[#26774b] text-white"
+                          : "bg-[#1a201b] text-neutral-300 hover:bg-[#252e27]"
+                      }`}
+                    >
+                      {p}%
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="block text-xs font-medium text-neutral-300">Brokerage % *</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                className={inputClass}
+                value={brokeragePercent}
+                onChange={(e) => setBrokeragePercent(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-neutral-300">Brokerage Paid By</label>
+              <select
+                className={inputClass}
+                value={brokeragePayer}
+                onChange={(e) => setBrokeragePayer(e.target.value as "seller" | "buyer")}
+              >
+                <option value="seller">Seller (Default)</option>
+                <option value="buyer">Buyer</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <PaymentTermsField
+                dealDate={dealDate}
+                termsDays={termsDays}
+                onTermsDaysChange={setTermsDays}
+                mode={termsMode}
+                onModeChange={setTermsMode}
+                specificDate={specificDueDate}
+                onSpecificDateChange={setSpecificDueDate}
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#252b26] bg-[#0d100e] p-4 space-y-3">
+            <label className="flex items-center gap-2 text-sm font-medium text-white cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isCollaboration}
+                onChange={(e) => setIsCollaboration(e.target.checked)}
+                className="h-4 w-4 accent-[#26774b]"
+              />
+              Is this deal a collaboration?
+            </label>
+
+            {isCollaboration && (
+              <div className="grid gap-4 pt-2 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-300">
+                    Collaborator Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    className={inputClass}
+                    value={collaboratorName}
+                    onChange={(e) => setCollaboratorName(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-300">
+                    Collaborator Contact
+                  </label>
+                  <input
+                    type="text"
+                    className={inputClass}
+                    value={collaboratorContact}
+                    onChange={(e) => setCollaboratorContact(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-300">Split Method</label>
+                  <select
+                    className={inputClass}
+                    value={collabSplitType}
+                    onChange={(e) => setCollabSplitType(e.target.value as "percent" | "fixed")}
+                  >
+                    <option value="percent">Percentage (%)</option>
+                    <option value="fixed">Fixed Amount ({currency})</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-300">
+                    Collaborator Split Value
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className={inputClass}
+                    value={collabSplitValue}
+                    onChange={(e) => setCollabSplitValue(e.target.value)}
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <label className="block text-xs font-medium text-neutral-300">
+                    Collaboration Notes
+                  </label>
+                  <input
+                    type="text"
+                    className={inputClass}
+                    value={collaborationNotes}
+                    onChange={(e) => setCollaborationNotes(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="grid gap-3 rounded-lg border border-[#252b26] bg-[#0d100e] p-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <span className="text-neutral-400">Gross Amount</span>
+              <p className="mt-1 text-sm font-semibold text-white">
+                {fmtMoney(calc.gross, currency)}
+              </p>
+            </div>
+            <div>
+              <span className="text-neutral-400">Discount</span>
+              <p className="mt-1 text-sm font-semibold text-amber-300">
+                -{fmtMoney(calc.discountAmt, currency)}
+              </p>
+            </div>
+            <div>
+              <span className="text-neutral-400">Final Deal Amount</span>
+              <p className="mt-1 text-sm font-semibold text-white">
+                {fmtMoney(calc.finalAmt, currency)}
+                {currency === "USD" && (
+                  <span className="ml-1.5 text-xs text-neutral-400">
+                    ({fmtMoney(calc.inrFinal, "INR")})
+                  </span>
+                )}
+              </p>
+            </div>
+            <div>
+              <span className="text-neutral-400">
+                Total Brokerage ({brokeragePercent}% on Final)
+              </span>
+              <p className="mt-1 text-sm font-semibold text-[#66d496]">
+                {fmtMoney(calc.brokAmt, currency)}
+                {currency === "USD" && (
+                  <span className="ml-1.5 text-xs text-neutral-400">
+                    ({fmtMoney(calc.inrBrok, "INR")})
+                  </span>
+                )}
+              </p>
+              {isCollaboration && (
+                <p className="mt-1 text-[11px] text-neutral-400">
+                  Primary: {fmtMoney(calc.primaryShare, currency)} + Collab:{" "}
+                  {fmtMoney(calc.collabShare, currency)}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <button type="submit" disabled={saving} className={buttonClass}>
+            {saving ? "Saving..." : "Save Brokerage Deal"}
+          </button>
+        </form>
+
+        <div className={cardClass}>
+          <h2 className="mb-3 text-sm font-semibold text-white">Recent Brokerage Deals</h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-neutral-300">
+              <thead className="border-b border-[#252b26] text-neutral-400">
+                <tr>
+                  <th className="py-2 pr-3">Date</th>
+                  <th className="py-2 pr-3">Buyer / Seller</th>
+                  <th className="py-2 pr-3">Final Amount</th>
+                  <th className="py-2 pr-3">Brokerage</th>
+                  <th className="py-2 pr-3">Payer</th>
+                  <th className="py-2">Collaboration</th>
                 </tr>
               </thead>
-              <tbody>
-                {deals.map((deal) => (<tr key={deal.id} onClick={() => setSelectedId(deal.id)} className={`cursor-pointer border-b border-[#252b26] hover:bg-[#171d18] ${selectedId === deal.id ? "bg-[#17251b]" : ""}`}>
-                    <td className="whitespace-nowrap px-3 py-4 font-medium text-[#8bd4a8]">{deal.reference}</td>
-                    <td className="whitespace-nowrap px-3 py-4">{deal.buyer}</td>
-                    <td className="whitespace-nowrap px-3 py-4">{deal.seller}</td>
-                    <td className="whitespace-nowrap px-3 py-4">{deal.carats.toFixed(3)}</td>
-                    <td className="whitespace-nowrap px-3 py-4">{money(deal.dealValue)}</td>
-                    <td className="whitespace-nowrap px-3 py-4">{money(deal.brokerageEarned)}</td>
-                    <td className="whitespace-nowrap px-3 py-4 text-[#70d59a]">{money(deal.brokerageReceived)}</td>
-                    <td className="whitespace-nowrap px-3 py-4 text-[#e5c46c]">{money(Math.max(0, deal.brokerageEarned - deal.brokerageReceived))}</td>
-                    <td className="whitespace-nowrap px-3 py-4">{deal.dealStatus}</td>
-                    <td className="whitespace-nowrap px-3 py-4">{statusForReceipt(deal.brokerageReceived, deal.brokerageEarned)}</td>
-                  </tr>))}
-                {deals.length === 0 && (<tr><td colSpan={10} className="py-10 text-center text-sm text-[#788279]">No brokerage deals yet. Create your first deal above.</td></tr>)}
+              <tbody className="divide-y divide-[#1e241f]">
+                {deals.map((d) => (
+                  <tr key={d.id}>
+                    <td className="py-2.5 pr-3">{d.deal_date}</td>
+                    <td className="py-2.5 pr-3">
+                      {d.buyer_name} / {d.seller_name}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {fmtMoney(d.final_amount, d.currency)}
+                      {d.currency === "USD" && (
+                        <span className="ml-1 text-neutral-400">
+                          ({fmtMoney(d.inr_final_amount, "INR")})
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 text-[#66d496]">
+                      {fmtMoney(d.brokerage_amount, d.currency)}
+                    </td>
+                    <td className="py-2.5 pr-3 capitalize">{d.brokerage_payer}</td>
+                    <td className="py-2.5">
+                      {d.is_collaboration
+                        ? `${d.collaborator_name} (${fmtMoney(d.collaborator_share || 0, d.currency)})`
+                        : "—"}
+                    </td>
+                  </tr>
+                ))}
+                {deals.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-4 text-center text-neutral-500">
+                      No brokerage deals recorded yet.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
-        </section>
-
-        <p className="text-xs text-[#687169]">
-          Brokerage earnings are tracked separately from the underlying diamond deal value. These browser-stored records are a Phase 2 prototype, not the final accounting ledger.
-        </p>
-      </main>
-    </AppLayout>);
+        </div>
+      </div>
+    </AppLayout>
+  );
 }
-

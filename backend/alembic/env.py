@@ -5,8 +5,18 @@ from sqlalchemy import pool
 
 from app.db.base import Base
 from app.db.session import engine
-from app.models import Owner, Customer, Supplier
-
+from app.models import (
+    Owner,
+    Customer,
+    Supplier,
+    Account,
+    Obligation,
+    AmountChange,
+    BrokerageDeal,
+    DueDateChange,
+    Entry,
+    Payment,
+)
 config = context.config
 
 if config.config_file_name is not None:

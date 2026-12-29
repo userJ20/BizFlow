@@ -3,18 +3,31 @@
 
 import { useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import DirectTradingStoneEntry from "@/components/DirectTradingStoneEntry";
+import { api, ApiError } from "@/lib/api";
+import {
+  getTradingBatches,
+  createTradingBatch,
+  createTradingSale,
+  reconcileTradingBatch,
+  updateTradingBatch,
+  type TradingBatch,
+} from "@/lib/trading-api";
 
 type TradingMode = "own-stock" | "without-own-stock";
 
 type Sale = {
   id: number;
+  backendId?: string;
   customer: string;
   carats: number;
   date: string;
+  sellingRate?: number | null;
+  saleProfit?: number | null;
 };
 
 type DirectTradingDeal = {
-  id: number;
+  id: string;
   dealRef: string;
   supplier: string;
   customer: string;
@@ -41,13 +54,67 @@ type DirectTradingDeal = {
   } | null;
 };
 
+type DirectLegApi = {
+  pieces: number;
+  carats: number | string;
+  rate: number | string;
+  date: string;
+  terms: string;
+  due_date: string | null;
+  status: string;
+};
+
+type DirectDealApi = {
+  id: string;
+  deal_ref: string;
+  supplier: string;
+  customer: string;
+  quality: string;
+  sieve: string;
+  notes: string;
+  purchase: DirectLegApi | null;
+  sale: DirectLegApi | null;
+};
+
+function mapDirectDeal(remote: DirectDealApi): DirectTradingDeal {
+  const mapLeg = (leg: DirectLegApi | null) => leg ? ({
+    pieces: Number(leg.pieces),
+    carats: Number(leg.carats),
+    rate: Number(leg.rate),
+    date: leg.date,
+    terms: leg.terms ?? "",
+    dueDate: leg.due_date ?? "",
+    status: leg.status ?? "Pending",
+  }) : null;
+
+  return {
+    id: remote.id,
+    dealRef: remote.deal_ref,
+    supplier: remote.supplier,
+    customer: remote.customer,
+    quality: remote.quality ?? "",
+    sieve: remote.sieve ?? "",
+    notes: remote.notes ?? "",
+    purchase: mapLeg(remote.purchase),
+    sale: mapLeg(remote.sale),
+  };
+}
+
 type Batch = {
   id: number;
+  backendId?: string;
   batchNo: string;
   supplier: string;
   originalCarats: number;
   sales: Sale[];
   physicalRemaining: number | null;
+  purchaseRate?: number | null;
+  desiredAdditionalProfitPerCarat?: number | null;
+  revisedCostPricePerCarat?: number | null;
+  suggestedSellingRate?: number | null;
+  cumulativeProfit?: number | null;
+  adjustedRemainingCost?: number | null;
+  discrepancyStatus?: "not_reconciled" | "weight_loss" | "balanced" | "physical_excess";
 };
 
 const STORAGE_KEY = "bizflow.trading.v1";
@@ -55,26 +122,55 @@ const STORAGE_KEY = "bizflow.trading.v1";
 const soldCarats = (batch: Batch) =>
   batch.sales.reduce((sum, sale) => sum + sale.carats, 0);
 
-const availableCarats = (batch: Batch) =>
-  batch.physicalRemaining ??
-  batch.originalCarats - soldCarats(batch);
+const availableCarats = (batch: Batch) => {
+  const unsold = batch.originalCarats - soldCarats(batch);
+  return batch.physicalRemaining === null
+    ? unsold
+    : Math.max(0, Math.min(batch.physicalRemaining, unsold));
+};
 
 const calculatedWeightLoss = (batch: Batch) =>
   batch.physicalRemaining === null
     ? 0
-    : Math.max(
-        0,
-        batch.originalCarats -
-          soldCarats(batch) -
-          batch.physicalRemaining
-      );
+    : batch.originalCarats - soldCarats(batch) - batch.physicalRemaining;
+
+ 
+function mapBackendBatch(remote: TradingBatch): Batch {
+  return {
+    id: Number.isFinite(Number(remote.id)) ? Number(remote.id) : Date.now() + Math.floor(Math.random() * 1000),
+    backendId: remote.id,
+    batchNo: remote.batch_no,
+    supplier: remote.supplier,
+    originalCarats: Number(remote.original_carats),
+    physicalRemaining: remote.physical_remaining === null ? null : Number(remote.physical_remaining),
+    purchaseRate: remote.purchase_rate === null ? null : Number(remote.purchase_rate),
+    desiredAdditionalProfitPerCarat: remote.desired_additional_profit_per_carat === null
+      ? null : Number(remote.desired_additional_profit_per_carat),
+    revisedCostPricePerCarat: remote.revised_cost_price_per_carat === null
+      ? null : Number(remote.revised_cost_price_per_carat),
+    suggestedSellingRate: remote.suggested_selling_rate === null
+      ? null : Number(remote.suggested_selling_rate),
+    cumulativeProfit: remote.cumulative_profit === null ? null : Number(remote.cumulative_profit),
+    adjustedRemainingCost: remote.adjusted_remaining_cost === null ? null : Number(remote.adjusted_remaining_cost),
+    discrepancyStatus: remote.discrepancy_status,
+    sales: remote.sales.map((sale, index) => ({
+      id: index + 1,
+      backendId: sale.id,
+      customer: sale.customer,
+      carats: Number(sale.carats),
+      date: sale.date,
+      sellingRate: sale.selling_rate === null ? null : Number(sale.selling_rate),
+      saleProfit: sale.sale_profit === null ? null : Number(sale.sale_profit),
+    })),
+  };
+}
 
 export default function TradingPage() {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [activeMode, setActiveMode] = useState<TradingMode>("own-stock");
   const [directDeals, setDirectDeals] = useState<DirectTradingDeal[]>([]);
-  const [selectedDirectDealId, setSelectedDirectDealId] = useState<number | null>(null);
+  const [selectedDirectDealId, setSelectedDirectDealId] = useState<string | null>(null);
   const [dealRef, setDealRef] = useState("");
   const [directSupplier, setDirectSupplier] = useState("");
   const [directCustomer, setDirectCustomer] = useState("");
@@ -88,6 +184,12 @@ export default function TradingPage() {
   const [purchaseTerms, setPurchaseTerms] = useState("");
   const [purchaseDueDate, setPurchaseDueDate] = useState("");
   const [purchaseStatus, setPurchaseStatus] = useState("Pending");
+  const [purchaseHasBroker, setPurchaseHasBroker] = useState(false);
+  const [purchaseBrokerName, setPurchaseBrokerName] = useState("");
+  const [purchaseBrokerPercent, setPurchaseBrokerPercent] = useState("1");
+  const [saleHasBroker, setSaleHasBroker] = useState(false);
+  const [saleBrokerName, setSaleBrokerName] = useState("");
+  const [saleBrokerPercent, setSaleBrokerPercent] = useState("1");
   const [salePieces, setSalePieces] = useState("");
   const [directSaleCarats, setDirectSaleCarats] = useState("");
   const [sellingRate, setSellingRate] = useState("");
@@ -99,13 +201,21 @@ export default function TradingPage() {
   const [batchNo, setBatchNo] = useState("");
   const [supplier, setSupplier] = useState("");
   const [purchaseCarats, setPurchaseCarats] = useState("");
+  const [ownPurchaseRate, setOwnPurchaseRate] = useState("");
+  const [desiredAdditionalProfit, setDesiredAdditionalProfit] = useState("");
 
   const [customer, setCustomer] = useState("");
   const [saleCarats, setSaleCarats] = useState("");
+  const [ownSellingRate, setOwnSellingRate] = useState("");
   const [physicalCarats, setPhysicalCarats] = useState("");
+
+  const [editPurchaseRate, setEditPurchaseRate] = useState("");
+  const [editDesiredProfit, setEditDesiredProfit] = useState("");
+  const [savingBatchChanges, setSavingBatchChanges] = useState(false);
 
   const [message, setMessage] = useState("");
   const [storageReady, setStorageReady] = useState(false);
+  const [backendConnected, setBackendConnected] = useState(false);
 
   // Load saved trading data once when the page opens.
   useEffect(() => {
@@ -122,10 +232,6 @@ export default function TradingPage() {
           Array.isArray(parsed.batches)
         ) {
           const savedBatches = parsed.batches as Batch[];
-          if ("directDeals" in parsed && Array.isArray(parsed.directDeals)) {
-            setDirectDeals(parsed.directDeals as DirectTradingDeal[]);
-          }
-
           const validBatches = savedBatches.every(
             (batch) =>
               typeof batch.id === "number" &&
@@ -161,24 +267,107 @@ export default function TradingPage() {
     }
   }, []);
 
+  // Load backend-owned batches and merge them with existing browser records.
+  // Legacy local records are deliberately retained; they are not silently migrated.
+  useEffect(() => {
+    if (!storageReady) return;
+    let cancelled = false;
+
+    async function loadBackendBatches() {
+      try {
+        const [remoteBatches, remoteDirectDeals] = await Promise.all([
+          getTradingBatches(),
+          api.get<DirectDealApi[]>("/api/trading/direct-deals"),
+        ]);
+        if (cancelled) return;
+
+        const mappedDirectDeals = remoteDirectDeals.map(mapDirectDeal);
+        setDirectDeals(mappedDirectDeals);
+        setSelectedDirectDealId((current) =>
+          current && mappedDirectDeals.some((deal) => deal.id === current)
+            ? current
+            : mappedDirectDeals[0]?.id ?? null
+        );
+
+        setBatches((current) => {
+          const mapped = remoteBatches.map((remote) => {
+            const existing = current.find((batch) => batch.backendId === remote.id);
+            const mappedBatch = mapBackendBatch(remote);
+            return existing ? { ...mappedBatch, id: existing.id } : mappedBatch;
+          });
+          const localOnly = current.filter(
+            (batch) => !batch.backendId && !mapped.some(
+              (remote) => remote.batchNo.toLowerCase() === batch.batchNo.toLowerCase()
+            )
+          );
+          return [...localOnly, ...mapped];
+        });
+        setBackendConnected(true);
+        setMessage(`Trading backend connected. ${remoteBatches.length} stock batch(es) and ${remoteDirectDeals.length} direct deal(s) loaded.`);
+      } catch (error) {
+        if (!cancelled) {
+          setBackendConnected(false);
+          setMessage(error instanceof Error
+            ? `Trading backend unavailable: ${error.message}`
+            : "Trading backend unavailable. Existing browser data is still available.");
+        }
+      }
+    }
+
+    loadBackendBatches();
+    return () => { cancelled = true; };
+  }, [storageReady]);
+
   // Save changes only after the initial load has completed.
   useEffect(() => {
     if (!storageReady) return;
 
     try {
+      const existingStorage = localStorage.getItem(STORAGE_KEY);
+      let legacyDirectDeals: unknown = [];
+      if (existingStorage) {
+        try {
+          const parsed = JSON.parse(existingStorage) as { directDeals?: unknown };
+          legacyDirectDeals = Array.isArray(parsed.directDeals) ? parsed.directDeals : [];
+        } catch {
+          legacyDirectDeals = [];
+        }
+      }
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ batches, selectedId, directDeals })
+        JSON.stringify({ batches, selectedId, directDeals: legacyDirectDeals })
       );
     } catch {
       setMessage("Could not save trading data. Browser storage may be full or unavailable.");
     }
-  }, [batches, selectedId, directDeals, storageReady]);
+  }, [batches, selectedId, storageReady]);
 
   const selectedBatch = batches.find((b) => b.id === selectedId);
   const selectedDirectDeal = directDeals.find((deal) => deal.id === selectedDirectDealId);
 
-  function createDirectDeal(e: React.FormEvent<HTMLFormElement>) {
+  // Keep the edit form in sync when the selected backend batch changes.
+  useEffect(() => {
+    if (!selectedBatch) {
+      setEditPurchaseRate("");
+      setEditDesiredProfit("");
+      return;
+    }
+
+    setEditPurchaseRate(
+      selectedBatch.purchaseRate == null ? "" : String(selectedBatch.purchaseRate),
+    );
+    setEditDesiredProfit(
+      selectedBatch.desiredAdditionalProfitPerCarat == null
+        ? ""
+        : String(selectedBatch.desiredAdditionalProfitPerCarat),
+    );
+  }, [
+    selectedBatch?.id,
+    selectedBatch?.purchaseRate,
+    selectedBatch?.desiredAdditionalProfitPerCarat,
+  ]);
+
+  async function createDirectDeal(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!dealRef.trim() || !directSupplier.trim() || !directCustomer.trim()) {
       setMessage("Enter a deal reference, supplier and customer.");
@@ -188,40 +377,74 @@ export default function TradingPage() {
       setMessage("This deal reference already exists.");
       return;
     }
-    const deal: DirectTradingDeal = {
-      id: Date.now(), dealRef: dealRef.trim(), supplier: directSupplier.trim(),
-      customer: directCustomer.trim(), quality: quality.trim(), sieve: sieve.trim(),
-      notes: dealNotes.trim(), purchase: null, sale: null,
-    };
-    setDirectDeals((current) => [...current, deal]);
-    setSelectedDirectDealId(deal.id);
-    setDealRef(""); setDirectSupplier(""); setDirectCustomer("");
-    setQuality(""); setSieve(""); setDealNotes("");
-    setMessage("Direct-trading deal created. Add its purchase and sale records separately.");
+    try {
+      const created = await api.post<DirectDealApi>("/api/trading/direct-deals", {
+        deal_ref: dealRef.trim(),
+        supplier: directSupplier.trim(),
+        customer: directCustomer.trim(),
+        quality: quality.trim(),
+        sieve: sieve.trim(),
+        notes: dealNotes.trim(),
+      });
+      const mapped = mapDirectDeal(created);
+      setDirectDeals((current) => [...current, mapped]);
+      setSelectedDirectDealId(mapped.id);
+      setDealRef(""); setDirectSupplier(""); setDirectCustomer("");
+      setQuality(""); setSieve(""); setDealNotes("");
+      setMessage("Direct-trading deal saved to the BizFlow backend.");
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : "Could not create direct deal.");
+    }
   }
 
-  function saveDirectPurchase(e: React.FormEvent<HTMLFormElement>) {
+  async function saveDirectPurchase(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const pieces = Number(purchasePieces), carats = Number(directPurchaseCarats), rate = Number(purchaseRate);
     if (!selectedDirectDeal || !Number.isInteger(pieces) || pieces <= 0 || !Number.isFinite(carats) || carats <= 0 || !Number.isFinite(rate) || rate <= 0 || !purchaseDate) {
       setMessage("Enter valid purchase pieces, carats, rate and date."); return;
     }
-    setDirectDeals((current) => current.map((deal) => deal.id === selectedDirectDeal.id ? {
-      ...deal, purchase: { pieces, carats, rate, date: purchaseDate, terms: purchaseTerms, dueDate: purchaseDueDate, status: purchaseStatus }
-    } : deal));
-    setMessage("Supplier purchase record saved and linked to the deal.");
+    try {
+      const updated = await api.post<DirectDealApi>(
+        `/api/trading/direct-deals/${selectedDirectDeal.id}/purchase`,
+        {
+          pieces, carats, rate, date: purchaseDate, terms: purchaseTerms,
+          due_date: purchaseDueDate || null, status: purchaseStatus,
+          has_broker: purchaseHasBroker,
+          broker_name: purchaseHasBroker ? purchaseBrokerName.trim() : null,
+          broker_percent: purchaseHasBroker ? purchaseBrokerPercent || "1" : null,
+        }
+      );
+      const mapped = mapDirectDeal(updated);
+      setDirectDeals((current) => current.map((deal) => deal.id === mapped.id ? mapped : deal));
+      setMessage("Supplier purchase record saved to the backend.");
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : "Could not save supplier purchase.");
+    }
   }
 
-  function saveDirectSale(e: React.FormEvent<HTMLFormElement>) {
+  async function saveDirectSale(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const pieces = Number(salePieces), carats = Number(directSaleCarats), rate = Number(sellingRate);
     if (!selectedDirectDeal || !Number.isInteger(pieces) || pieces <= 0 || !Number.isFinite(carats) || carats <= 0 || !Number.isFinite(rate) || rate <= 0 || !saleDate) {
       setMessage("Enter valid sale pieces, carats, rate and date."); return;
     }
-    setDirectDeals((current) => current.map((deal) => deal.id === selectedDirectDeal.id ? {
-      ...deal, sale: { pieces, carats, rate, date: saleDate, terms: saleTerms, dueDate: saleDueDate, status: saleStatus }
-    } : deal));
-    setMessage("Customer sale record saved and linked to the deal.");
+    try {
+      const updated = await api.post<DirectDealApi>(
+        `/api/trading/direct-deals/${selectedDirectDeal.id}/sale`,
+        {
+          pieces, carats, rate, date: saleDate, terms: saleTerms,
+          due_date: saleDueDate || null, status: saleStatus,
+          has_broker: saleHasBroker,
+          broker_name: saleHasBroker ? saleBrokerName.trim() : null,
+          broker_percent: saleHasBroker ? saleBrokerPercent || "1" : null,
+        }
+      );
+      const mapped = mapDirectDeal(updated);
+      setDirectDeals((current) => current.map((deal) => deal.id === mapped.id ? mapped : deal));
+      setMessage("Customer sale record saved to the backend.");
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : "Could not save customer sale.");
+    }
   }
 
   const totals = useMemo(
@@ -238,137 +461,206 @@ export default function TradingPage() {
     [batches]
   );
 
-  function createBatch(e: React.FormEvent<HTMLFormElement>) {
+  async function createBatch(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-
     const carats = Number(purchaseCarats);
+    const rate = ownPurchaseRate.trim() === "" ? null : Number(ownPurchaseRate);
+    const desiredProfit = desiredAdditionalProfit.trim() === "" ? null : Number(desiredAdditionalProfit);
 
-    if (
-      !batchNo.trim() ||
-      !supplier.trim() ||
-      !Number.isFinite(carats) ||
-      carats <= 0
-    ) {
+    if (!batchNo.trim() || !supplier.trim() || !Number.isFinite(carats) || carats <= 0) {
       setMessage("Enter a valid batch number, supplier and carat weight.");
       return;
     }
-
-    if (
-      batches.some(
-        (b) =>
-          b.batchNo.toLowerCase() === batchNo.trim().toLowerCase()
-      )
-    ) {
+    if ((rate !== null && (!Number.isFinite(rate) || rate <= 0)) ||
+        (desiredProfit !== null && (!Number.isFinite(desiredProfit) || desiredProfit < 0))) {
+      setMessage("Enter a valid purchase rate and additional profit per carat.");
+      return;
+    }
+    if (!backendConnected) {
+      setMessage("Trading backend is not connected. Reconnect the backend before creating a permanent batch.");
+      return;
+    }
+    if (batches.some((b) => b.batchNo.toLowerCase() === batchNo.trim().toLowerCase())) {
       setMessage("This batch number already exists.");
       return;
     }
 
-    const batch: Batch = {
-      id: Date.now(),
-      batchNo: batchNo.trim(),
-      supplier: supplier.trim(),
-      originalCarats: carats,
-      sales: [],
-      physicalRemaining: null,
-    };
-
-    setBatches((current) => [...current, batch]);
-    setSelectedId(batch.id);
-
-    setBatchNo("");
-    setSupplier("");
-    setPurchaseCarats("");
-    setMessage("Purchase batch created.");
+    const id = crypto.randomUUID();
+    try {
+      const created = await createTradingBatch({
+        id,
+        batch_no: batchNo.trim(),
+        supplier: supplier.trim(),
+        original_carats: carats,
+        purchase_rate: rate,
+        desired_additional_profit_per_carat: desiredProfit,
+      });
+      const batch = mapBackendBatch(created);
+      setBatches((current) => [...current, batch]);
+      setSelectedId(batch.id);
+      setBatchNo("");
+      setSupplier("");
+      setPurchaseCarats("");
+      setOwnPurchaseRate("");
+      setDesiredAdditionalProfit("");
+      setMessage("Purchase batch saved to the BizFlow backend.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not create the backend batch.");
+    }
   }
 
-  function addSale(e: React.FormEvent<HTMLFormElement>) {
+  async function saveBatchChanges(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
-    const carats = Number(saleCarats);
-
-    if (
-      !selectedBatch ||
-      !customer.trim() ||
-      !Number.isFinite(carats) ||
-      carats <= 0
-    ) {
-      setMessage("Enter a valid customer and sale weight.");
+    if (!selectedBatch?.backendId) {
+      setMessage("Only backend-linked batches can be edited. Older browser-only records remain unchanged.");
       return;
     }
 
+    const nextPurchaseRate =
+      editPurchaseRate.trim() === "" ? null : Number(editPurchaseRate);
+    const nextDesiredProfit =
+      editDesiredProfit.trim() === "" ? null : Number(editDesiredProfit);
+
+    if (
+      (nextPurchaseRate !== null &&
+        (!Number.isFinite(nextPurchaseRate) || nextPurchaseRate <= 0)) ||
+      (nextDesiredProfit !== null &&
+        (!Number.isFinite(nextDesiredProfit) || nextDesiredProfit < 0))
+    ) {
+      setMessage("Enter a valid purchase rate and additional profit per carat.");
+      return;
+    }
+
+    const hasSales = soldCarats(selectedBatch) > 0;
+    if (
+      hasSales &&
+      nextPurchaseRate !== selectedBatch.purchaseRate
+    ) {
+      setMessage("Purchase rate cannot be changed after the first sale. Desired additional profit remains editable.");
+      return;
+    }
+
+    const payload: {
+      purchase_rate?: number | null;
+      desired_additional_profit_per_carat?: number | null;
+    } = {};
+
+    if (nextPurchaseRate !== selectedBatch.purchaseRate) {
+      payload.purchase_rate = nextPurchaseRate;
+    }
+
+    if (
+      nextDesiredProfit !== selectedBatch.desiredAdditionalProfitPerCarat
+    ) {
+      payload.desired_additional_profit_per_carat = nextDesiredProfit;
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setMessage("There are no changes to save.");
+      return;
+    }
+
+    setSavingBatchChanges(true);
+    try {
+      const updated = await updateTradingBatch(selectedBatch.backendId, payload);
+      const mapped = mapBackendBatch(updated);
+
+      setBatches((current) =>
+        current.map((batch) =>
+          batch.id === selectedBatch.id
+            ? { ...mapped, id: selectedBatch.id }
+            : batch,
+        ),
+      );
+
+      setMessage("Batch pricing settings updated. Cost price and suggested selling rate have been recalculated.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Could not update batch pricing settings.",
+      );
+    } finally {
+      setSavingBatchChanges(false);
+    }
+  }
+
+  async function addSale(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const carats = Number(saleCarats);
+    const rate = ownSellingRate.trim() === "" ? null : Number(ownSellingRate);
+
+    if (!selectedBatch || !customer.trim() || !Number.isFinite(carats) || carats <= 0) {
+      setMessage("Enter a valid customer and sale weight.");
+      return;
+    }
+    if (rate !== null && (!Number.isFinite(rate) || rate <= 0)) {
+      setMessage("Enter a valid selling rate.");
+      return;
+    }
+    if (!selectedBatch.backendId) {
+      setMessage("This is an older browser-only batch. It has been preserved, but backend sales require a backend-linked batch. Do not delete the old record.");
+      return;
+    }
     if (carats > availableCarats(selectedBatch) + 0.000001) {
       setMessage("Sale exceeds the available carats in this batch.");
       return;
     }
+    if (selectedBatch.purchaseRate != null && rate == null) {
+      setMessage("Selling rate is required because this batch has a purchase rate.");
+      return;
+    }
 
-    const sale: Sale = {
-      id: Date.now(),
-      customer: customer.trim(),
-      carats,
-      date: new Date().toLocaleDateString("en-IN"),
-    };
-
-    setBatches((current) =>
-      current.map((batch) =>
-        batch.id === selectedBatch.id
-          ? {
-              ...batch,
-              sales: [...batch.sales, sale],
-              physicalRemaining:
-                batch.physicalRemaining === null
-                  ? null
-                  : batch.physicalRemaining - carats,
-            }
-          : batch
-      )
-    );
-
-    setCustomer("");
-    setSaleCarats("");
-    setMessage("Sale recorded successfully.");
+    const id = crypto.randomUUID();
+    try {
+      const updated = await createTradingSale(selectedBatch.backendId, {
+        id,
+        customer: customer.trim(),
+        carats,
+        selling_rate: rate,
+        date: new Date().toISOString().slice(0, 10),
+      });
+      const mapped = mapBackendBatch(updated);
+      setBatches((current) => current.map((batch) =>
+        batch.id === selectedBatch.id ? { ...mapped, id: selectedBatch.id } : batch
+      ));
+      setCustomer("");
+      setSaleCarats("");
+      setOwnSellingRate("");
+      setMessage("Sale saved to the backend. Batch pricing has been recalculated.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not save the sale.");
+    }
   }
 
-  function reconcilePhysicalStock(
-    e: React.FormEvent<HTMLFormElement>
-  ) {
+  async function reconcilePhysicalStock(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-
     const physical = Number(physicalCarats);
-
-    if (
-      !selectedBatch ||
-      physicalCarats.trim() === "" ||
-      !Number.isFinite(physical) ||
-      physical < 0
-    ) {
+    if (!selectedBatch || physicalCarats.trim() === "" || !Number.isFinite(physical) || physical < 0) {
       setMessage("Enter a valid physical remaining weight.");
       return;
     }
-
-    const unsold =
-      selectedBatch.originalCarats - soldCarats(selectedBatch);
-
-    if (physical > unsold + 0.000001) {
-      setMessage(
-        "Physical remaining weight cannot exceed the unsold weight."
-      );
+    if (!selectedBatch.backendId) {
+      setMessage("This older batch exists only in browser storage. Its data is preserved; backend reconciliation requires a backend-linked batch.");
       return;
     }
-
-    const loss = Math.max(0, unsold - physical);
-
-    setBatches((current) =>
-      current.map((batch) =>
-        batch.id === selectedBatch.id
-          ? { ...batch, physicalRemaining: physical }
-          : batch
-      )
-    );
-
-    setPhysicalCarats("");
-    setMessage(
-      `Reconciliation complete. Calculated weight loss: ${loss.toFixed(3)} cts.`
-    );
+    try {
+      const updated = await reconcileTradingBatch(selectedBatch.backendId, physical);
+      const mapped = mapBackendBatch(updated);
+      setBatches((current) => current.map((batch) =>
+        batch.id === selectedBatch.id ? { ...mapped, id: selectedBatch.id } : batch
+      ));
+      setPhysicalCarats("");
+      const discrepancy = updated.weight_loss ?? 0;
+      setMessage(discrepancy > 0
+        ? `Reconciliation saved. Weight loss: ${Number(discrepancy).toFixed(3)} cts.`
+        : discrepancy < 0
+          ? `Reconciliation saved. Physical excess: ${Math.abs(Number(discrepancy)).toFixed(3)} cts. Please review.`
+          : "Reconciliation saved. Stock is balanced.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not reconcile physical stock.");
+    }
   }
 
   const cardClass =
@@ -400,10 +692,15 @@ export default function TradingPage() {
           </div>
 
           <span className="rounded-lg border border-[#303831] px-3 py-2 text-xs text-[#8e988f]">
-            Frontend prototype
+            {backendConnected ? "Backend connected" : "Backend offline"}
           </span>
         </div>
 
+        {!backendConnected && storageReady && (
+          <div className="mb-4 rounded-lg border border-[#725c2b] bg-[#211c10] px-4 py-3 text-xs text-[#d9c58d]">
+            Backend is offline. Existing browser records remain available, but new Own Stock batches, sales and reconciliations require a backend connection. Older browser-only batches are not automatically migrated.
+          </div>
+        )}
         {message && (
           <div className="mb-5 flex items-center justify-between rounded-lg border border-[#303831] bg-[#151a16] px-4 py-3 text-sm text-[#8bd4a8]">
             {message}
@@ -510,9 +807,24 @@ export default function TradingPage() {
               />
             </label>
 
+            <label className="mt-4 block text-xs text-[#aab3aa]">
+              Purchase Rate (₹/ct)
+              <input className={inputClass} type="number" min="0.01" step="0.01"
+                value={ownPurchaseRate} onChange={(e) => setOwnPurchaseRate(e.target.value)}
+                placeholder="e.g. 100.00" />
+            </label>
+
+            <label className="mt-4 block text-xs text-[#aab3aa]">
+              Desired Additional Profit (₹/ct)
+              <input className={inputClass} type="number" min="0" step="0.01"
+                value={desiredAdditionalProfit} onChange={(e) => setDesiredAdditionalProfit(e.target.value)}
+                placeholder="e.g. 10.00" />
+            </label>
+
             <button
               className={`${buttonClass} mt-5 w-full`}
               type="submit"
+              disabled={!backendConnected}
             >
               Create Purchase Batch
             </button>
@@ -547,6 +859,7 @@ export default function TradingPage() {
             </label>
 
             {selectedBatch ? (
+              <>
               <div className="mt-5 grid grid-cols-2 gap-4">
                 <div>
                   <p className="text-xs text-[#7e887f]">
@@ -584,6 +897,72 @@ export default function TradingPage() {
                   </p>
                 </div>
               </div>
+              <div className="mt-5 rounded-lg border border-[#303831] bg-[#0d100e] p-4">
+                <h3 className="text-sm font-semibold">Dynamic Cost & Selling Rate</h3>
+                <div className="mt-3 grid grid-cols-2 gap-4 text-sm">
+                  <div><p className="text-xs text-[#7e887f]">Original purchase rate</p><p className="mt-1"> {selectedBatch.purchaseRate == null ? "Not set" : `₹${selectedBatch.purchaseRate.toFixed(2)}/ct`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Cumulative profit</p><p className="mt-1">{selectedBatch.cumulativeProfit == null ? "Unavailable" : `₹${selectedBatch.cumulativeProfit.toFixed(2)}`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Adjusted remaining cost</p><p className="mt-1">{selectedBatch.adjustedRemainingCost == null ? "Unavailable" : `₹${selectedBatch.adjustedRemainingCost.toFixed(2)}`}</p></div>
+                  <div><p className="text-xs text-[#7e887f]">Revised cost price</p><p className="mt-1">{selectedBatch.revisedCostPricePerCarat == null ? "Unavailable" : `₹${selectedBatch.revisedCostPricePerCarat.toFixed(2)}/ct`}</p></div>
+                  <div className="col-span-2"><p className="text-xs text-[#7e887f]">Suggested selling rate</p><p className="mt-1 text-xl font-semibold text-[#70d59a]">{selectedBatch.suggestedSellingRate == null ? "Set purchase rate and desired profit to calculate" : `₹${selectedBatch.suggestedSellingRate.toFixed(2)}/ct`}</p></div>
+                </div>
+              </div>
+
+              <form
+                onSubmit={saveBatchChanges}
+                className="mt-5 rounded-lg border border-[#303831] bg-[#0d100e] p-4"
+              >
+                <h3 className="text-sm font-semibold">Edit Batch Pricing</h3>
+                <p className="mt-1 text-xs text-[#7e887f]">
+                  Update the target profit at any time. The original purchase rate is locked after the first sale.
+                </p>
+
+                <label className="mt-4 block text-xs text-[#aab3aa]">
+                  Purchase Rate (₹/ct)
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={editPurchaseRate}
+                    onChange={(e) => setEditPurchaseRate(e.target.value)}
+                    disabled={
+                      !selectedBatch.backendId ||
+                      soldCarats(selectedBatch) > 0 ||
+                      savingBatchChanges
+                    }
+                    placeholder="e.g. 100.00"
+                  />
+                </label>
+                {soldCarats(selectedBatch) > 0 && (
+                  <p className="mt-1 text-xs text-[#e5c46c]">
+                    Purchase rate is locked because this batch already has sales.
+                  </p>
+                )}
+
+                <label className="mt-4 block text-xs text-[#aab3aa]">
+                  Desired Additional Profit (₹/ct)
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editDesiredProfit}
+                    onChange={(e) => setEditDesiredProfit(e.target.value)}
+                    disabled={!selectedBatch.backendId || savingBatchChanges}
+                    placeholder="e.g. 10.00"
+                  />
+                </label>
+
+                <button
+                  className={`${buttonClass} mt-4 w-full`}
+                  type="submit"
+                  disabled={!selectedBatch.backendId || !backendConnected || savingBatchChanges}
+                >
+                  {savingBatchChanges ? "Saving Changes..." : "Save Pricing Changes"}
+                </button>
+              </form>
+              </>
             ) : (
               <p className="mt-6 text-sm text-[#788279]">
                 Create or select a batch to get started.
@@ -630,10 +1009,17 @@ export default function TradingPage() {
               />
             </label>
 
+            <label className="mt-4 block text-xs text-[#aab3aa]">
+              Selling Rate (₹/ct)
+              <input className={inputClass} type="number" min="0.01" step="0.01"
+                value={ownSellingRate} onChange={(e) => setOwnSellingRate(e.target.value)}
+                placeholder="e.g. 125.00" />
+            </label>
+
             <button
               className={`${buttonClass} mt-5 w-full`}
               type="submit"
-              disabled={!selectedBatch}
+              disabled={!selectedBatch || !selectedBatch.backendId || !backendConnected}
             >
               Record Sale
             </button>
@@ -658,12 +1044,6 @@ export default function TradingPage() {
                 type="number"
                 min="0"
                 step="0.001"
-                max={
-                  selectedBatch
-                    ? selectedBatch.originalCarats -
-                      soldCarats(selectedBatch)
-                    : undefined
-                }
                 value={physicalCarats}
                 onChange={(e) => setPhysicalCarats(e.target.value)}
                 placeholder="Enter physically measured carats"
@@ -701,12 +1081,9 @@ export default function TradingPage() {
                     {physicalCarats !== "" &&
                     Number.isFinite(Number(physicalCarats)) &&
                     Number(physicalCarats) >= 0
-                      ? Math.max(
-                          0,
-                          selectedBatch.originalCarats -
+                      ? (selectedBatch.originalCarats -
                             soldCarats(selectedBatch) -
-                            Number(physicalCarats)
-                        ).toFixed(3)
+                            Number(physicalCarats)).toFixed(3)
                       : calculatedWeightLoss(selectedBatch).toFixed(3)}{" "}
                     cts
                   </span>
@@ -809,6 +1186,8 @@ export default function TradingPage() {
                     <th className="px-3 py-3">Customer</th>
                     <th className="px-3 py-3">Date</th>
                     <th className="px-3 py-3">Carats Sold</th>
+                    <th className="px-3 py-3">Selling Rate</th>
+                    <th className="px-3 py-3">Sale Profit</th>
                   </tr>
                 </thead>
 
@@ -820,16 +1199,16 @@ export default function TradingPage() {
                     >
                       <td className="px-3 py-3">{sale.customer}</td>
                       <td className="px-3 py-3">{sale.date}</td>
-                      <td className="px-3 py-3">
-                        {sale.carats.toFixed(3)} cts
-                      </td>
+                      <td className="px-3 py-3">{sale.carats.toFixed(3)} cts</td>
+                      <td className="px-3 py-3">{sale.sellingRate == null ? "—" : `₹${sale.sellingRate.toFixed(2)}/ct`}</td>
+                      <td className="px-3 py-3">{sale.saleProfit == null ? "—" : `₹${sale.saleProfit.toFixed(2)}`}</td>
                     </tr>
                   ))}
 
                   {selectedBatch.sales.length === 0 && (
                     <tr>
                       <td
-                        colSpan={3}
+                        colSpan={5}
                         className="py-6 text-center text-[#788279]"
                       >
                         No sales recorded for this batch.
@@ -845,7 +1224,7 @@ export default function TradingPage() {
       ) : (
         <>
           <div className="mb-5 rounded-xl border border-[#725c2b] bg-[#211c10] px-4 py-3 text-xs text-[#d9c58d]">
-            Direct-trading prototype: purchase and sale records are linked by deal, but this mode never creates owned inventory. Entries currently remain in page memory and reset on refresh; backend persistence comes in a later phase.
+            Direct trading is saved to PostgreSQL. Supplier purchases and customer sales are linked to each deal without creating owned-stock inventory.
           </div>
 
           <section className="mb-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
@@ -886,7 +1265,7 @@ export default function TradingPage() {
             <div className={cardClass}>
               <h2 className="text-base font-semibold">Select Direct Deal</h2>
               <label className="mt-4 block text-xs text-[#aab3aa]">Deal
-                <select className={inputClass} value={selectedDirectDealId ?? ""} onChange={(e) => setSelectedDirectDealId(e.target.value ? Number(e.target.value) : null)}>
+                <select className={inputClass} value={selectedDirectDealId ?? ""} onChange={(e) => setSelectedDirectDealId(e.target.value || null)}>
                   <option value="">Choose a deal</option>
                   {directDeals.map((deal) => <option key={deal.id} value={deal.id}>{deal.dealRef} — {deal.supplier} → {deal.customer}</option>)}
                 </select>
@@ -914,6 +1293,16 @@ export default function TradingPage() {
                 <label className="text-xs text-[#aab3aa]">Payment Terms<input className={inputClass} value={purchaseTerms} onChange={(e) => setPurchaseTerms(e.target.value)} placeholder="e.g. 30 days" /></label>
                 <label className="text-xs text-[#aab3aa]">Due Date<input className={inputClass} type="date" value={purchaseDueDate} onChange={(e) => setPurchaseDueDate(e.target.value)} /></label>
                 <label className="col-span-2 text-xs text-[#aab3aa]">Payment Status<select className={inputClass} value={purchaseStatus} onChange={(e) => setPurchaseStatus(e.target.value)}><option>Pending</option><option>Partially Paid</option><option>Paid</option><option>Overdue</option></select></label>
+                <label className="col-span-2 flex items-center gap-2 text-xs text-white pt-1">
+                  <input type="checkbox" checked={purchaseHasBroker} onChange={(e) => setPurchaseHasBroker(e.target.checked)} className="accent-[#26774b]" />
+                  Is there a broker involved?
+                </label>
+                {purchaseHasBroker && (
+                  <>
+                    <label className="text-xs text-[#aab3aa]">Broker Name *<input className={inputClass} required value={purchaseBrokerName} onChange={(e) => setPurchaseBrokerName(e.target.value)} /></label>
+                    <label className="text-xs text-[#aab3aa]">Brokerage % (default 1%)<input className={inputClass} type="number" step="0.01" min="0.01" value={purchaseBrokerPercent} onChange={(e) => setPurchaseBrokerPercent(e.target.value)} /></label>
+                  </>
+                )}
               </div>
               <p className="mt-4 text-sm text-[#aab3aa]">Purchase amount preview: <strong className="text-white">₹{(Number(directPurchaseCarats) * Number(purchaseRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
               <button className={`${buttonClass} mt-5 w-full`} type="submit" disabled={!selectedDirectDeal}>Save Purchase Record</button>
@@ -930,11 +1319,23 @@ export default function TradingPage() {
                 <label className="text-xs text-[#aab3aa]">Payment Terms<input className={inputClass} value={saleTerms} onChange={(e) => setSaleTerms(e.target.value)} placeholder="e.g. 15 days" /></label>
                 <label className="text-xs text-[#aab3aa]">Due Date<input className={inputClass} type="date" value={saleDueDate} onChange={(e) => setSaleDueDate(e.target.value)} /></label>
                 <label className="col-span-2 text-xs text-[#aab3aa]">Payment Status<select className={inputClass} value={saleStatus} onChange={(e) => setSaleStatus(e.target.value)}><option>Pending</option><option>Partially Paid</option><option>Paid</option><option>Overdue</option></select></label>
+                <label className="col-span-2 flex items-center gap-2 text-xs text-white pt-1">
+                  <input type="checkbox" checked={saleHasBroker} onChange={(e) => setSaleHasBroker(e.target.checked)} className="accent-[#26774b]" />
+                  Is there a broker involved?
+                </label>
+                {saleHasBroker && (
+                  <>
+                    <label className="text-xs text-[#aab3aa]">Broker Name *<input className={inputClass} required value={saleBrokerName} onChange={(e) => setSaleBrokerName(e.target.value)} /></label>
+                    <label className="text-xs text-[#aab3aa]">Brokerage % (default 1%)<input className={inputClass} type="number" step="0.01" min="0.01" value={saleBrokerPercent} onChange={(e) => setSaleBrokerPercent(e.target.value)} /></label>
+                  </>
+                )}
               </div>
               <p className="mt-4 text-sm text-[#aab3aa]">Sales amount preview: <strong className="text-white">₹{(Number(directSaleCarats) * Number(sellingRate) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</strong></p>
               <button className={`${buttonClass} mt-5 w-full`} type="submit" disabled={!selectedDirectDeal}>Save Sales Record</button>
             </form>
           </section>
+
+            <DirectTradingStoneEntry />
 
           <section className={`${cardClass} mb-6`}>
             <h2 className="text-base font-semibold">Direct-Trading Deal Register</h2>
@@ -959,8 +1360,8 @@ export default function TradingPage() {
           {selectedDirectDeal && <section className={cardClass}>
             <h2 className="text-base font-semibold">Linked Records — {selectedDirectDeal.dealRef}</h2>
             <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Supplier payable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.purchase ? `₹${(selectedDirectDeal.purchase.carats * selectedDirectDeal.purchase.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Purchase not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.purchase ? `${selectedDirectDeal.purchase.status} · Due ${selectedDirectDeal.purchase.dueDate || "not set"}` : selectedDirectDeal.supplier}</p></div>
-              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Customer receivable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.sale ? `₹${(selectedDirectDeal.sale.carats * selectedDirectDeal.sale.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Sale not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.sale ? `${selectedDirectDeal.sale.status} · Due ${selectedDirectDeal.sale.dueDate || "not set"}` : selectedDirectDeal.customer}</p></div>
+              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Supplier payable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.purchase ? `₹${(selectedDirectDeal.purchase.carats * selectedDirectDeal.purchase.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Purchase not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.purchase ? `${selectedDirectDeal.purchase.status} -+ Due ${selectedDirectDeal.purchase.dueDate || "not set"}` : selectedDirectDeal.supplier}</p></div>
+              <div className="rounded-lg border border-[#303831] bg-[#0d100e] p-4"><p className="text-xs text-[#7e887f]">Customer receivable</p><p className="mt-2 text-lg font-semibold">{selectedDirectDeal.sale ? `₹${(selectedDirectDeal.sale.carats * selectedDirectDeal.sale.rate).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Sale not recorded"}</p><p className="mt-1 text-xs text-[#aab3aa]">{selectedDirectDeal.sale ? `${selectedDirectDeal.sale.status} -+ Due ${selectedDirectDeal.sale.dueDate || "not set"}` : selectedDirectDeal.customer}</p></div>
             </div>
             <p className="mt-4 text-xs text-[#788279]">Purchase and sale are linked through this deal reference only. No owned-stock batch or inventory quantity is created.</p>
           </section>}

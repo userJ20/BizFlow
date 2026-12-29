@@ -74,7 +74,7 @@ export default function WelcomePage() {
         </div>
 
         <Link
-          href="/dashboard"
+          href="/login"
           className="mt-5 flex w-full max-w-xs items-center justify-center rounded-xl bg-[#26774b] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#318c5b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#83d6a2] focus-visible:ring-offset-2 focus-visible:ring-offset-[#090d0a]"
         >
           Sign in to BizFlow
@@ -82,7 +82,7 @@ export default function WelcomePage() {
         </Link>
 
         <p className="mt-16 text-[11px] text-[#58645b]">
-          Secure business workspace · Authentication not enabled yet
+          Secure business workspace · Google OAuth 2.0 owner authentication
         </p>
       </div>
     </main>
