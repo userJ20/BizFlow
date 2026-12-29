@@ -29,6 +29,7 @@ const mobileMoreNav = [
   ["Bank Book", "/bank-book"],
   ["Ledgers", "/ledgers"],
   ["Financial Reports", "/reports"],
+  ["Finance Brokerage", "/finance-brokerage"],
   ["Calendar", "/calendar"],
   ["Notifications", "/notifications"],
   ["Documents", "/documents"],
@@ -50,6 +51,7 @@ const navigation = [
     items: [
       ["Trading", "/trading"],
       ["Brokerage", "/brokerage"],
+      ["Finance Brokerage", "/finance-brokerage"],
       ["Jewellery", "/jewellery"],
       ["Other Profits", "/other-profits"],
     ],
@@ -428,3 +430,4 @@ export default function AppLayout({
     </div>
   );
 }
+

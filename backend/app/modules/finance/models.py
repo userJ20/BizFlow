@@ -1,4 +1,4 @@
-
+﻿
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -7,6 +7,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
+    Integer,
     Numeric,
     String,
     UniqueConstraint,
@@ -28,16 +29,9 @@ class Account(Base):
     __tablename__ = "accounts"
 
     __table_args__ = (
-        UniqueConstraint(
-            "owner_id",
-            "name",
-            name="uq_accounts_owner_name",
-        ),
-        UniqueConstraint(
-            "id",
-            "owner_id",
-            name="uq_accounts_id_owner",
-        ),
+        UniqueConstraint("owner_id", "name", name="uq_accounts_owner_name"),
+        UniqueConstraint("id", "owner_id", name="uq_accounts_id_owner"),
+        CheckConstraint("kind IN ('cash', 'bank')", name="ck_accounts_kind"),
     )
 
     id: Mapped[uuid.UUID] = pk()
@@ -48,35 +42,42 @@ class Account(Base):
         index=True,
     )
 
-    name: Mapped[str] = mapped_column(
-        String(100),
-        nullable=False,
-    )
-
-    kind: Mapped[str] = mapped_column(String(4))  # cash | bank
-
-    opening_balance: Mapped[Decimal] = mapped_column(
-        Money,
-        default=0,
-    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    kind: Mapped[str] = mapped_column(String(4))
+    opening_balance: Mapped[Decimal] = mapped_column(Money, default=0)
 
 
 class Obligation(Base):
-    """One receivable or payable. Balances are derived from its payments."""
+    """One receivable or payable. Balances are derived from payments."""
 
     __tablename__ = "obligations"
 
     __table_args__ = (
         CheckConstraint("amount > 0"),
         CheckConstraint(
+            "direction IN ('receivable', 'payable')",
+            name="ck_obligations_direction",
+        ),
+        CheckConstraint(
             "customer_id IS NULL OR supplier_id IS NULL",
             name="ck_obligations_one_party",
         ),
-        UniqueConstraint(
-            "id",
-            "owner_id",
-            name="uq_obligations_id_owner",
+        CheckConstraint(
+            "leg IS NULL OR leg IN ('buyer', 'seller')",
+            name="ck_obligations_leg",
         ),
+        CheckConstraint(
+            "route IS NULL OR route IN "
+            "('customer_to_owner', 'customer_to_supplier', "
+            "'supplier_to_owner', 'supplier_to_customer')",
+            name="ck_obligations_route",
+        ),
+        CheckConstraint(
+            "(deal_id IS NULL) = (leg IS NULL)",
+            name="ck_obligations_deal_leg",
+        ),
+        UniqueConstraint("id", "owner_id", name="uq_obligations_id_owner"),
+        UniqueConstraint("deal_id", "leg", name="uq_obligations_deal_leg"),
     )
 
     id: Mapped[uuid.UUID] = pk()
@@ -95,15 +96,26 @@ class Obligation(Base):
         ForeignKey("customers.id", ondelete="RESTRICT"),
         index=True,
     )
-
     supplier_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("suppliers.id", ondelete="RESTRICT"),
         index=True,
     )
 
-    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
-    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
-    foreign_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    # Preserve original foreign currency information.
+    currency: Mapped[str] = mapped_column(
+        String(3),
+        default="INR",
+        server_default="INR",
+        nullable=False,
+    )
+    exchange_rate: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 4),
+        nullable=True,
+    )
+    foreign_amount: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 2),
+        nullable=True,
+    )
 
     raised_on: Mapped[date] = mapped_column(
         server_default=func.current_date(),
@@ -113,6 +125,34 @@ class Obligation(Base):
 
     original_due: Mapped[date | None]
     due_date: Mapped[date | None]
+
+    # Brokerage-specific fields.
+    deal_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("finance_brokerage_deals.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    leg: Mapped[str | None] = mapped_column(String(6))
+    route: Mapped[str | None] = mapped_column(String(24))
+    cancelled_at: Mapped[datetime | None]
+
+
+class AmountChange(Base):
+    """Audit trail for a corrected or waived amount."""
+
+    __tablename__ = "amount_changes"
+
+    id: Mapped[uuid.UUID] = pk()
+
+    obligation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("obligations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    old_amount: Mapped[Decimal] = mapped_column(Money)
+    new_amount: Mapped[Decimal] = mapped_column(Money)
+    reason: Mapped[str | None] = mapped_column(String(255))
+    changed_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class DueDateChange(Base):
@@ -128,10 +168,9 @@ class DueDateChange(Base):
 
     old_date: Mapped[date | None]
     new_date: Mapped[date]
+    reason: Mapped[str | None] = mapped_column(String(255))
 
-    changed_at: Mapped[datetime] = mapped_column(
-        server_default=func.now(),
-    )
+    changed_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class Payment(Base):
@@ -159,13 +198,8 @@ class Payment(Base):
         index=True,
     )
 
-    obligation_id: Mapped[uuid.UUID] = mapped_column(
-        nullable=False,
-    )
-
-    account_id: Mapped[uuid.UUID] = mapped_column(
-        nullable=False,
-    )
+    obligation_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
+    account_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
 
     amount: Mapped[Decimal] = mapped_column(Money)
     paid_on: Mapped[date]
@@ -184,6 +218,7 @@ class Entry(Base):
             ["account_id", "owner_id"],
             ["accounts.id", "accounts.owner_id"],
         ),
+        CheckConstraint("amount <> 0", name="ck_entries_amount_nonzero"),
     )
 
     id: Mapped[uuid.UUID] = pk()
@@ -192,45 +227,42 @@ class Entry(Base):
         ForeignKey("owners.id"),
         index=True,
     )
+    account_id: Mapped[uuid.UUID] = mapped_column(index=True)
 
-    account_id: Mapped[uuid.UUID]
-
-    amount: Mapped[Decimal] = mapped_column(
-        Money,
-    )  # + money in, - money out
-
+    amount: Mapped[Decimal] = mapped_column(Money)
     entry_date: Mapped[date]
     category: Mapped[str] = mapped_column(String(50))
     description: Mapped[str] = mapped_column(String(500))
-    transfer_id: Mapped[uuid.UUID | None]
-    reverses_id: Mapped[uuid.UUID | None] = mapped_column(unique=True)
 
-    created_at: Mapped[datetime] = mapped_column(
-        server_default=func.now(),
+    transfer_id: Mapped[uuid.UUID | None]
+    reverses_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("entries.id", name="fk_entries_reverses"),
+        unique=True,
     )
 
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
-class BankTransaction(Base):
-    __tablename__ = "bank_transactions"
+class FinanceBrokerageDeal(Base):
+    """Independent brokerage deal used by the Finance workflow."""
+
+    __tablename__ = "finance_brokerage_deals"
 
     __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "reference",
+            name="uq_finance_brokerage_owner_reference",
+        ),
         CheckConstraint(
-            "amount > 0",
-            name="ck_bank_transactions_amount_positive",
+            "status IN ('active', 'cancelled')",
+            name="ck_finance_brokerage_status",
         ),
-        ForeignKeyConstraint(
-            ["account_id", "owner_id"],
-            ["accounts.id", "accounts.owner_id"],
-            name="fk_bank_transactions_account_owner",
-        ),
-        ForeignKeyConstraint(
-            ["linked_account_id", "owner_id"],
-            ["accounts.id", "accounts.owner_id"],
-            name="fk_bank_transactions_linked_account_owner",
+        CheckConstraint(
+            "deal_value > 0",
+            name="ck_finance_brokerage_deal_value",
         ),
     )
 
-    # Client-generated UUID for duplicate-submission protection.
     id: Mapped[uuid.UUID] = pk()
 
     owner_id: Mapped[uuid.UUID] = mapped_column(
@@ -239,50 +271,45 @@ class BankTransaction(Base):
         index=True,
     )
 
-    account_id: Mapped[uuid.UUID] = mapped_column(
-        nullable=False,
-    )
+    reference: Mapped[str] = mapped_column(String(50), nullable=False)
+    deal_date: Mapped[date] = mapped_column(nullable=False)
 
-    kind: Mapped[str] = mapped_column(
-        String(30),
-        nullable=False,
-    )
+    buyer_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    seller_name: Mapped[str] = mapped_column(String(255), nullable=False)
 
-    amount: Mapped[Decimal] = mapped_column(
-        Money,
-        nullable=False,
-    )
-
-    transaction_date: Mapped[date] = mapped_column(
-        nullable=False,
-    )
-
-    description: Mapped[str] = mapped_column(
-        String(255),
-        default="",
-    )
-
-    party: Mapped[str] = mapped_column(
-        String(255),
-        default="",
-    )
-
-    reference: Mapped[str] = mapped_column(
-        String(100),
-        default="",
-    )
-
-    notes: Mapped[str] = mapped_column(
-        String(500),
-        default="",
-    )
-
-    # Shared identifier for the debit and credit sides of a transfer.
-    transfer_id: Mapped[uuid.UUID | None] = mapped_column(
-        nullable=True,
-        index=True,
-    )
-
-    linked_account_id: Mapped[uuid.UUID | None] = mapped_column(
+    buyer_customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"),
         nullable=True,
     )
+    seller_supplier_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("suppliers.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    quality: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    sieve: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    pieces: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    carats: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    rate: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+
+    deal_value: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    notes: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="active",
+        server_default="active",
+        nullable=False,
+    )
+
+    cancelled_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    cancel_reason: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(),
+        nullable=False,
+    )
+
