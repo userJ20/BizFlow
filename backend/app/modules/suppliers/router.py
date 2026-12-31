@@ -6,10 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
 from app.models.owner import Owner
 from app.models.supplier import Supplier
 from app.modules.auth.dependencies import get_current_owner
+from app.platform.compat import get_compatible_db
 from app.modules.suppliers.schemas import (
     SupplierCreate,
     SupplierResponse,
@@ -24,7 +24,7 @@ router = APIRouter(
 
 @router.get("", response_model=list[SupplierResponse])
 def list_suppliers(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     statement = (
@@ -43,7 +43,7 @@ def list_suppliers(
 )
 def create_supplier(
     payload: SupplierCreate,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     supplier = Supplier(
@@ -65,7 +65,7 @@ def create_supplier(
 @router.get("/{supplier_id}", response_model=SupplierResponse)
 def get_supplier(
     supplier_id: UUID,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     statement = select(Supplier).where(
@@ -88,7 +88,7 @@ def get_supplier(
 def update_supplier(
     supplier_id: UUID,
     payload: SupplierUpdate,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     supplier = db.scalar(
@@ -129,7 +129,7 @@ def update_supplier(
 )
 def delete_supplier(
     supplier_id: UUID,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     supplier = db.scalar(

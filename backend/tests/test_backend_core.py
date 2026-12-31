@@ -13,6 +13,7 @@ from app.db.session import get_db
 from app.main import app
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
+from app.modules.finance.models import Payment
 
 
 @pytest.fixture()
@@ -193,5 +194,67 @@ def test_finance_obligations_and_payment_uuid_idempotency(db_session, owners):
         assert book.status_code == 200
         assert Decimal(str(book.json()["closing"])) == Decimal("1200.00")
         assert len(book.json()["entries"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_usd_multi_rate_partial_payments_preserve_metadata_and_balances(db_session, owners):
+    owner_a, _ = owners
+    client = make_client(db_session, owner_a)
+    try:
+        account_id = client.post(
+            "/api/finance/accounts",
+            json={"name": "USD Bank", "kind": "bank", "opening_balance": "0"},
+        ).json()["id"]
+        obligation = client.post(
+            "/api/finance/obligations",
+            json={
+                "direction": "payable", "source": "brokerage", "party_name": "USD Seller",
+                "amount": "83000.00", "currency": "USD", "exchange_rate": "83", "foreign_amount": "1000",
+            },
+        ).json()
+        oid = obligation["id"]
+        payments = [("200", "83", "16600.00"), ("300", "84", "25200.00"), ("100", "85", "8500.00")]
+        ids = []
+        for foreign, rate, expected_inr in payments:
+            pid = str(uuid.uuid4()); ids.append(pid)
+            response = client.post(f"/api/finance/obligations/{oid}/payments", json={
+                "id": pid, "account_id": account_id, "amount": foreign, "currency": "USD",
+                "exchange_rate": rate, "paid_on": str(date.today()), "method": "bank",
+            })
+            assert response.status_code == 200, response.text
+        rows = db_session.query(Payment).filter(Payment.owner_id == owner_a.id).order_by(Payment.paid_on).all()
+        assert [str(row.foreign_amount) for row in rows] == ["200.00", "300.00", "100.00"]
+        assert [str(row.exchange_rate) for row in rows] == ["83.0000", "84.0000", "85.0000"]
+        assert [Decimal(str(row.amount)) for row in rows] == [Decimal("16600.00"), Decimal("25200.00"), Decimal("8500.00")]
+        current = client.get("/api/finance/obligations").json()[0]
+        assert Decimal(str(current["paid"])) == Decimal("50300.00")
+        assert Decimal(str(current["outstanding"])) == Decimal("32700.00")
+        assert Decimal("1000") - sum(Decimal(x[0]) for x in payments) == Decimal("400")
+        assert current["status"] == "partial"
+        retry = client.post(f"/api/finance/obligations/{oid}/payments", json={
+            "id": ids[0], "account_id": account_id, "amount": "200", "currency": "USD",
+            "exchange_rate": "83", "paid_on": str(date.today()), "method": "bank",
+        })
+        assert retry.status_code == 200
+        assert db_session.query(Payment).filter(Payment.owner_id == owner_a.id).count() == 3
+        mismatch = client.post(f"/api/finance/obligations/{oid}/payments", json={
+            "id": ids[0], "account_id": account_id, "amount": "200", "currency": "USD",
+            "exchange_rate": "84", "paid_on": str(date.today()), "method": "bank",
+        })
+        assert mismatch.status_code == 409
+        assert mismatch.json()["detail"]["code"] == "payment_conflict"
+        assert mismatch.json()["detail"]["transaction_id"] == ids[0]
+        assert mismatch.json()["detail"]["server_transaction"]["currency"] == "USD"
+        overpay = client.post(f"/api/finance/obligations/{oid}/payments", json={
+            "id": str(uuid.uuid4()), "account_id": account_id, "amount": "400", "currency": "USD",
+            "exchange_rate": "100", "paid_on": str(date.today()), "method": "bank",
+        })
+        assert overpay.status_code == 422
+        missing_rate = client.post(f"/api/finance/obligations/{oid}/payments", json={
+            "id": str(uuid.uuid4()), "account_id": account_id, "amount": "10", "currency": "USD",
+            "paid_on": str(date.today()), "method": "bank",
+        })
+        assert missing_rate.status_code == 422
     finally:
         app.dependency_overrides.clear()

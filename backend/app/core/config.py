@@ -4,6 +4,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    environment: str = "development"
+
     # PostgreSQL
     postgres_db: str
     postgres_user: str
@@ -26,10 +28,34 @@ class Settings(BaseSettings):
     )
     session_cookie_name: str = "bizflow_session"
     session_cookie_secure: bool = False
+    session_max_age_seconds: int = 28800
 
     # Application URLs
     frontend_url: str = "http://localhost:3000"
+    cors_origins: str | None = None
     backend_url: str = "http://localhost:8000"
+
+    # Phase 1 platform registry. Single-database mode remains the default.
+    tenancy_mode: str = "single"
+    platform_database_url: str | None = None
+    platform_admin_emails: str | None = None
+
+    # Email delivery
+    email_provider: str = "log"
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from_email: str = "noreply@bizflow.local"
+    smtp_use_tls: bool = True
+
+    # Distributed rate limiting
+    redis_url: str | None = None
+
+    # Isolated E2E test fixture (only active when ENVIRONMENT=test)
+    e2e_test_secret: SecretStr | None = None
+    e2e_test_owner_email: str | None = None
+    e2e_test_owner_b_email: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=".env",

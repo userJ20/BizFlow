@@ -7,7 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "BizFlow",
     short_name: "BizFlow",
     description: "Private Diamond Business Management Platform",
-    start_url: "/notifications",
+    start_url: "/dashboard",
     scope: "/",
     display: "standalone",
     orientation: "portrait",

@@ -1,7 +1,7 @@
 ﻿from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import create_engine, pool
 
 from app.db.base import Base
 from app.db.session import engine
@@ -36,6 +36,22 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    configured_url = config.get_main_option("sqlalchemy.url")
+    if configured_url and not configured_url.startswith("driver://"):
+        connectable = create_engine(configured_url, poolclass=pool.NullPool)
+        try:
+            with connectable.connect() as connection:
+                context.configure(
+                    connection=connection,
+                    target_metadata=target_metadata,
+                    compare_type=True,
+                )
+                with context.begin_transaction():
+                    context.run_migrations()
+        finally:
+            connectable.dispose()
+        return
+
     with engine.connect() as connection:
         context.configure(
             connection=connection,

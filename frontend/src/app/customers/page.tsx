@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
 import { api, ApiError } from "@/lib/api";
+import { downloadObjectsCsv } from "@/lib/csv";
 
 type CustomerProfile = {
   id: string;
@@ -114,6 +115,8 @@ export default function CustomersPage() {
         (c.email || "").toLowerCase().includes(q),
     );
   }, [customers, search]);
+
+  const exportCustomers = () => downloadObjectsCsv(`bizflow-customers-${new Date().toISOString().slice(0, 10)}.csv`, filtered as unknown as Record<string, unknown>[]);
 
   const selected = useMemo(
     () => customers.find((c) => c.id === selectedId) ?? null,
@@ -249,16 +252,16 @@ export default function CustomersPage() {
 
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1500px] space-y-6 p-7">
+      <main className="page-shell">
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">WORKSPACE / CUSTOMERS</p>
             <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">Customers</h1>
             <p className="mt-1 text-sm text-[#879188]">PostgreSQL-backed customer profiles and receivables.</p>
           </div>
-          <button className={buttonClass} onClick={() => setShowForm((v) => !v)}>
+          <div className="flex flex-wrap gap-2"><button type="button" className={secondaryButtonClass} onClick={exportCustomers}>Export CSV</button><button className={buttonClass} onClick={() => setShowForm((v) => !v)}>
             {showForm ? "Cancel" : "+ New Customer"}
-          </button>
+          </button></div>
         </header>
 
         {message && (

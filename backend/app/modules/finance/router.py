@@ -4,13 +4,16 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.idempotency import get_idempotent_response, save_idempotent_response
 from app.db.session import get_db
+from app.platform.compat import get_compatible_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
 from app.models.customer import Customer
@@ -23,6 +26,11 @@ from .models import (
     Obligation,
     Payment,
 )
+from app.modules.brokerage.models import BrokerageDeal
+from app.modules.trading.models import DirectTradingPurchase, DirectTradingSale
+from app.modules.jewellery.models import JewelleryPurchase, JewellerySale
+from app.modules.other_profits.models import InvestmentEntry
+
 
 
 router = APIRouter(prefix="/api/finance", tags=["Finance"])
@@ -51,6 +59,9 @@ class ObligationIn(Input):
     amount: Decimal = Amount
     raised_on: date | None = None
     due_date: date | None = None
+    currency: Literal["INR", "USD"] = "INR"
+    exchange_rate: Decimal | None = Field(None, gt=0, max_digits=14, decimal_places=4)
+    foreign_amount: Decimal | None = Field(None, gt=0, max_digits=14, decimal_places=2)
 
 
 class PaymentIn(Input):
@@ -61,6 +72,8 @@ class PaymentIn(Input):
     method: str = Field(min_length=1, max_length=30)
     reference: str = Field("", max_length=100)
     notes: str = Field("", max_length=500)
+    currency: Literal["INR", "USD"] | None = None
+    exchange_rate: Decimal | None = Field(None, gt=0, max_digits=14, decimal_places=4)
     new_due_date: date | None = None
 
 
@@ -172,6 +185,9 @@ def view(db: Session, obligation: Obligation, owner_id: uuid.UUID):
         supplier_id=obligation.supplier_id,
         raised_on=obligation.raised_on,
         amount=obligation.amount,
+        currency=obligation.currency,
+        exchange_rate=obligation.exchange_rate,
+        foreign_amount=obligation.foreign_amount,
         paid=done,
         outstanding=left,
         status=payment_status,
@@ -225,6 +241,9 @@ def add_obligation(
         supplier_id=body.supplier_id,
         raised_on=body.raised_on or date.today(),
         amount=body.amount,
+        currency=body.currency,
+        exchange_rate=body.exchange_rate if body.currency == "USD" else None,
+        foreign_amount=body.foreign_amount if body.currency == "USD" else None,
         original_due=body.due_date,
         due_date=body.due_date,
     )
@@ -252,9 +271,20 @@ def create_obligation(
 @router.post("/accounts", status_code=status.HTTP_201_CREATED)
 def add_account(
     body: AccountIn,
-    db: Session = Depends(get_db),
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/finance/accounts",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
+
     row = Account(
         owner_id=owner.id,
         name=body.name.strip(),
@@ -263,6 +293,17 @@ def add_account(
     )
 
     db.add(row)
+    db.flush()
+    result_body = {"id": row.id}
+    save_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/finance/accounts",
+        idempotency_key=x_idempotency_key,
+        status_code=status.HTTP_201_CREATED,
+        response_body=result_body,
+    )
     try:
         db.commit()
     except IntegrityError:
@@ -270,12 +311,12 @@ def add_account(
         raise HTTPException(409, "An account with this name already exists")
     db.refresh(row)
 
-    return {"id": row.id}
+    return result_body
 
 
 @router.get("/accounts")
 def accounts(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     query = select(Account).where(
@@ -295,10 +336,32 @@ def accounts(
 @router.post("/obligations", status_code=status.HTTP_201_CREATED)
 def post_obligation(
     body: ObligationIn,
-    db: Session = Depends(get_db),
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
-    return create_obligation(db, body, owner)
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/finance/obligations",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
+
+    result = create_obligation(db, body, owner)
+    save_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/finance/obligations",
+        idempotency_key=x_idempotency_key,
+        status_code=status.HTTP_201_CREATED,
+        response_body=result if isinstance(result, dict) else {"id": str(getattr(result, "id", ""))},
+    )
+    db.commit()
+    return result
 
 
 @router.get("/obligations")
@@ -307,7 +370,7 @@ def obligations(
     source: str | None = None,
     customer_id: uuid.UUID | None = None,
     supplier_id: uuid.UUID | None = None,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     query = (
@@ -342,7 +405,7 @@ def obligations(
 def pay(
     oid: uuid.UUID,
     body: PaymentIn,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     obligation = db.scalar(
@@ -359,14 +422,29 @@ def pay(
 
     old_payment = db.get(Payment, body.id)
 
+    payment_currency = body.currency or obligation.currency or "INR"
+    if payment_currency == "USD" and not body.exchange_rate:
+        raise HTTPException(422, "A USD payment requires an exchange rate")
+    inr_amount = (body.amount * body.exchange_rate).quantize(Decimal("0.01")) if payment_currency == "USD" else body.amount
+    foreign_amount = body.amount if payment_currency == "USD" else None
+
     if old_payment is not None:
         if (
             old_payment.owner_id != owner.id
             or old_payment.obligation_id != oid
-            or old_payment.amount != body.amount
+            or old_payment.amount != inr_amount
             or old_payment.account_id != body.account_id
+            or old_payment.currency != payment_currency
+            or old_payment.exchange_rate != (body.exchange_rate if payment_currency == "USD" else None)
+            or old_payment.foreign_amount != foreign_amount
         ):
-            raise HTTPException(409, "Payment ID already used")
+            raise HTTPException(409, detail={
+                "code": "payment_conflict",
+                "transaction_id": str(body.id),
+                "reason": "The transaction ID already belongs to a different server-side payment.",
+                "local_transaction": {"amount": str(body.amount), "currency": payment_currency, "exchange_rate": str(body.exchange_rate) if body.exchange_rate else None, "account_id": str(body.account_id)},
+                "server_transaction": {"amount": str(old_payment.foreign_amount or old_payment.amount), "currency": old_payment.currency, "exchange_rate": str(old_payment.exchange_rate) if old_payment.exchange_rate else None, "account_id": str(old_payment.account_id), "created_at": None},
+            })
 
         return view(db, obligation, owner.id)
 
@@ -387,7 +465,7 @@ def pay(
         db, obligation.id, owner.id
     )
 
-    if body.amount > outstanding:
+    if inr_amount > outstanding:
         raise HTTPException(422, "Exceeds outstanding amount")
 
     payment = Payment(
@@ -395,7 +473,10 @@ def pay(
         owner_id=owner.id,
         obligation_id=oid,
         account_id=body.account_id,
-        amount=body.amount,
+        amount=inr_amount,
+        currency=payment_currency,
+        exchange_rate=body.exchange_rate if payment_currency == "USD" else None,
+        foreign_amount=foreign_amount,
         paid_on=body.paid_on,
         method=body.method,
         reference=body.reference,
@@ -423,7 +504,7 @@ def pay(
 @router.get("/accounts/{aid}/book")
 def book(
     aid: uuid.UUID,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     """Cash Book or Bank Book, depending on the account kind."""
@@ -521,7 +602,7 @@ def owned_account(db: Session, aid: uuid.UUID, owner_id: uuid.UUID) -> Account:
 @router.post("/entries", status_code=status.HTTP_201_CREATED)
 def add_entry(
     body: EntryIn,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     old = db.get(Entry, body.id)
@@ -553,7 +634,7 @@ def add_entry(
 @router.post("/entries/{eid}/reverse", status_code=status.HTTP_201_CREATED)
 def reverse_entry(
     eid: uuid.UUID,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     entry = db.scalar(select(Entry).where(Entry.id == eid, Entry.owner_id == owner.id))
@@ -593,7 +674,7 @@ def reverse_entry(
 )
 def create_bank_transaction(
     body: BankTransactionIn,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     existing = db.get(BankTransaction, body.id)
@@ -641,7 +722,7 @@ def create_bank_transaction(
 @router.get("/bank-transactions")
 def list_bank_transactions(
     account_id: uuid.UUID | None = None,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     query = select(BankTransaction).where(
@@ -682,7 +763,7 @@ def list_bank_transactions(
 @router.post("/transfers", status_code=status.HTTP_201_CREATED)
 def transfer(
     body: AccountTransferIn,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     existing = db.scalar(
@@ -758,7 +839,7 @@ def transfer(
 @router.post("/cash-movements", status_code=status.HTTP_201_CREATED)
 def cash_movement(
     body: CashMovementIn,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     existing = db.scalar(
@@ -859,7 +940,7 @@ def cash_movement(
 def reconcile(
     aid: uuid.UUID,
     body: ReconciliationIn,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     existing = db.get(BankTransaction, body.id)
@@ -985,7 +1066,7 @@ def reconcile(
 )
 def brokerage(
     body: BrokerageIn,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     if (body.percent is None) == (body.fixed is None):
@@ -1019,7 +1100,7 @@ def brokerage(
 
 @router.get("/payments")
 def history(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     query = (
@@ -1042,6 +1123,9 @@ def history(
             party_name=obligation.party_name,
             direction=obligation.direction,
             amount=payment.amount,
+            currency=payment.currency,
+            exchange_rate=payment.exchange_rate,
+            foreign_amount=payment.foreign_amount,
             method=payment.method,
             reference=payment.reference,
         )
@@ -1056,7 +1140,7 @@ Kind = Literal["customer", "supplier"]
 
 @router.get("/balances")
 def balances(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     totals: dict[tuple[str, uuid.UUID], dict] = {}
@@ -1082,7 +1166,7 @@ def balances(
 def ledger(
     kind: Kind,
     pid: uuid.UUID,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     model, column = (Customer, Obligation.customer_id) if kind == "customer" else (Supplier, Obligation.supplier_id)
@@ -1107,3 +1191,103 @@ def ledger(
         balance += line["amount"]
         rows.append(line | dict(balance=balance))
     return dict(kind=kind, id=pid, name=party.name, balance=balance, entries=rows)
+
+
+@router.get("/dashboard")
+def dashboard(start: date | None = None, end: date | None = None, db: Session = Depends(get_compatible_db), owner: Owner = Depends(get_current_owner)):
+    """Owner-scoped dashboard aggregates; monetary totals are canonical INR."""
+    if start and end and start > end:
+        raise HTTPException(422, "start must not be after end")
+    oq = select(Obligation).where(Obligation.owner_id == owner.id)
+    pq = select(Payment, Obligation).join(Obligation, Obligation.id == Payment.obligation_id).where(Payment.owner_id == owner.id, Obligation.owner_id == owner.id)
+    if start:
+        oq = oq.where(Obligation.raised_on >= start); pq = pq.where(Payment.paid_on >= start)
+    if end:
+        oq = oq.where(Obligation.raised_on <= end); pq = pq.where(Payment.paid_on <= end)
+    obs = list(db.scalars(oq)); pay_rows = list(db.execute(pq))
+    paid_by = {oid: total for oid, total in db.execute(select(Payment.obligation_id, func.coalesce(func.sum(Payment.amount), 0)).where(Payment.owner_id == owner.id).group_by(Payment.obligation_id))}
+    paid_by = {o.id: paid_by.get(o.id, Decimal(0)) for o in obs}
+    receivables = sum((o.amount - paid_by[o.id] for o in obs if o.direction == "receivable"), Decimal(0))
+    payables = sum((o.amount - paid_by[o.id] for o in obs if o.direction == "payable"), Decimal(0))
+    received = sum((p.amount for p, o in pay_rows if o.direction == "receivable"), Decimal(0))
+    paid_out = sum((p.amount for p, o in pay_rows if o.direction == "payable"), Decimal(0))
+    monthly = {}
+    for p, o in pay_rows:
+        row = monthly.setdefault(p.paid_on.strftime("%Y-%m"), {"received": Decimal(0), "paid": Decimal(0)})
+        row["received" if o.direction == "receivable" else "paid"] += p.amount
+    brokerage_q = select(BrokerageDeal).where(BrokerageDeal.owner_id == owner.id, BrokerageDeal.status == "confirmed")
+    if start: brokerage_q = brokerage_q.where(BrokerageDeal.deal_date >= start)
+    if end: brokerage_q = brokerage_q.where(BrokerageDeal.deal_date <= end)
+    brokerage = list(db.scalars(brokerage_q))
+    def in_range(value) -> bool:
+        try:
+            current = value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+        except (TypeError, ValueError):
+            return False
+        return (start is None or current >= start) and (end is None or current <= end)
+
+    account_balances = []
+    for account in db.scalars(select(Account).where(Account.owner_id == owner.id)):
+        payment_total = db.scalar(select(func.coalesce(func.sum(case((Obligation.direction == "receivable", Payment.amount), else_=-Payment.amount)), 0)).join(Obligation, Obligation.id == Payment.obligation_id).where(Payment.account_id == account.id, Payment.owner_id == owner.id)) or Decimal(0)
+        entry_total = db.scalar(select(func.coalesce(func.sum(Entry.amount), 0)).where(Entry.account_id == account.id, Entry.owner_id == owner.id)) or Decimal(0)
+        account_balances.append({"id": account.id, "name": account.name, "kind": account.kind, "balance": account.opening_balance + payment_total + entry_total})
+    cash_balance = sum((a["balance"] for a in account_balances if a["kind"] == "cash"), Decimal(0))
+    bank_balance = sum((a["balance"] for a in account_balances if a["kind"] == "bank"), Decimal(0))
+    trading_sales = [r for r in db.scalars(select(DirectTradingSale).where(DirectTradingSale.owner_id == owner.id)) if in_range(r.date)]
+    trading_value = sum((r.carats * r.rate for r in trading_sales), Decimal(0))
+    jewellery_purchases = [r for r in db.scalars(select(JewelleryPurchase).where(JewelleryPurchase.owner_id == owner.id)) if in_range(r.date)]
+    jewellery_sales = [r for r in db.scalars(select(JewellerySale).where(JewellerySale.owner_id == owner.id)) if in_range(r.sale_date)]
+    investment_entries = [r for r in db.scalars(select(InvestmentEntry).where(InvestmentEntry.owner_id == owner.id)) if in_range(r.date)]
+    jewellery_value = sum((r.selling_price for r in jewellery_sales), Decimal(0)) + sum((r.total for r in jewellery_purchases), Decimal(0))
+    other_profit = sum((r.amount for r in investment_entries if any(word in r.entry_type.lower() for word in ("profit", "interest", "rent"))), Decimal(0))
+
+    def month(value) -> str:
+        return str(value)[:7]
+
+    def add_series(target, key, value, when, **extra):
+        if in_range(when):
+            row = target.setdefault(month(when), {"receivables": Decimal(0), "payables": Decimal(0), "outstanding": Decimal(0), "trading": Decimal(0), "brokerage": Decimal(0), "jewellery": Decimal(0), "other_profits": Decimal(0), "received": Decimal(0), "paid": Decimal(0), "cash_in": Decimal(0), "cash_out": Decimal(0), "bank_in": Decimal(0), "bank_out": Decimal(0), "usd_foreign": Decimal(0), "usd_inr": Decimal(0), "inr": Decimal(0)})
+            row[key] += value
+            for name, amount in extra.items():
+                row[name] += amount
+
+    chart_series = {}
+    for obligation in obs:
+        outstanding_amount = obligation.amount - paid_by[obligation.id]
+        add_series(chart_series, "receivables" if obligation.direction == "receivable" else "payables", outstanding_amount, obligation.raised_on, outstanding=outstanding_amount)
+    for deal in brokerage:
+        add_series(chart_series, "brokerage", deal.inr_brokerage_amount, deal.deal_date)
+    for sale in db.scalars(select(DirectTradingSale).where(DirectTradingSale.owner_id == owner.id)):
+        add_series(chart_series, "trading", sale.carats * sale.rate, sale.date)
+    for sale in db.scalars(select(JewellerySale).where(JewellerySale.owner_id == owner.id)):
+        add_series(chart_series, "jewellery", sale.selling_price, sale.sale_date)
+    for purchase in db.scalars(select(JewelleryPurchase).where(JewelleryPurchase.owner_id == owner.id)):
+        add_series(chart_series, "jewellery", purchase.total, purchase.date)
+    for entry in investment_entries:
+        if any(word in entry.entry_type.lower() for word in ("profit", "interest", "rent")):
+            add_series(chart_series, "other_profits", entry.amount, entry.date)
+    account_kind = {account.id: account.kind for account in db.scalars(select(Account).where(Account.owner_id == owner.id))}
+    for payment, obligation in pay_rows:
+        add_series(chart_series, "received" if obligation.direction == "receivable" else "paid", payment.amount, payment.paid_on, cash_in=payment.amount if obligation.direction == "receivable" else Decimal(0), cash_out=payment.amount if obligation.direction == "payable" else Decimal(0), usd_foreign=payment.foreign_amount or Decimal(0) if payment.currency == "USD" else Decimal(0), usd_inr=payment.amount if payment.currency == "USD" else Decimal(0), inr=payment.amount if payment.currency == "INR" else Decimal(0))
+    for entry in db.scalars(select(Entry).where(Entry.owner_id == owner.id)):
+        if in_range(entry.entry_date) and entry.category.lower() not in {"transfer", "internal transfer"}:
+            add_series(chart_series, "cash_in" if entry.amount >= 0 else "cash_out", Decimal(0), entry.entry_date)
+            row = chart_series[month(entry.entry_date)]
+            row["cash_in" if entry.amount >= 0 else "cash_out"] += abs(entry.amount) if entry.amount else Decimal(0)
+            row["bank_in" if account_kind.get(entry.account_id) == "bank" and entry.amount >= 0 else "bank_out" if account_kind.get(entry.account_id) == "bank" else "cash_in" if entry.amount >= 0 else "cash_out"] += abs(entry.amount) if entry.amount else Decimal(0)
+    for transaction in db.scalars(select(BankTransaction).where(BankTransaction.owner_id == owner.id)):
+        if in_range(transaction.transaction_date):
+            positive = transaction.kind in {"money_received", "interest", "transfer_in", "cash_deposit", "reconciliation_in"}
+            row = chart_series.setdefault(month(transaction.transaction_date), {"receivables": Decimal(0), "payables": Decimal(0), "outstanding": Decimal(0), "trading": Decimal(0), "brokerage": Decimal(0), "jewellery": Decimal(0), "other_profits": Decimal(0), "received": Decimal(0), "paid": Decimal(0), "cash_in": Decimal(0), "cash_out": Decimal(0), "bank_in": Decimal(0), "bank_out": Decimal(0), "usd_foreign": Decimal(0), "usd_inr": Decimal(0), "inr": Decimal(0)})
+            row["bank_in" if positive else "bank_out"] += transaction.amount
+
+    def serialise(value):
+        return float(value) if isinstance(value, Decimal) else value
+
+    return {"currency": "INR", "range": {"start": start, "end": end}, "cards": {
+        "brokerage": sum((d.inr_brokerage_amount for d in brokerage), Decimal(0)), "trading": trading_value, "jewellery": jewellery_value, "other_profits": other_profit, "receivables": receivables,
+        "payables": payables, "outstanding": receivables + payables, "received": received, "paid": paid_out,
+        "net_cash_flow": received - paid_out, "cash_balance": cash_balance, "bank_balance": bank_balance,
+        "partial_obligations": sum(1 for o in obs if 0 < paid_by[o.id] < o.amount),
+        "overdue_obligations": sum(1 for o in obs if o.due_date and o.due_date < date.today() and paid_by[o.id] < o.amount),
+    }, "account_balances": account_balances, "currency_totals": {"INR": sum((p.amount for p, _ in pay_rows if p.currency == "INR"), Decimal(0)), "USD": sum((p.foreign_amount or 0 for p, _ in pay_rows if p.currency == "USD"), Decimal(0)), "USD_inr": sum((p.amount for p, _ in pay_rows if p.currency == "USD"), Decimal(0))}, "monthly": [{"month": k, **v} for k, v in sorted(monthly.items())], "series": [{"month": k, **{name: serialise(amount) for name, amount in values.items()}} for k, values in sorted(chart_series.items())]}

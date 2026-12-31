@@ -9,6 +9,29 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.owner import Owner
 from app.modules.settings.models import OwnerSettings
+from app.core.config import settings
+from app.platform.dependencies import tenant_engine_manager
+from app.platform.models import PlatformOwnerIdentity
+from app.platform.owner_mapping import resolve_tenant_local_owner
+from app.platform.resolution import resolve_tenant_for_google_sub
+from app.platform.resolution import TenantContext
+from app.platform.session import get_platform_session_factory
+from app.platform.compat import get_compatible_db, get_compatible_owner
+
+
+def get_current_tenant_context(request: Request) -> TenantContext | None:
+    """Return the server-resolved tenant context for future tenant-aware routers."""
+    if settings.tenancy_mode != "database_per_tenant":
+        return None
+    platform_owner_id = request.session.get("platform_owner_id")
+    if not platform_owner_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    with get_platform_session_factory()() as platform_db:
+        platform_owner = platform_db.get(PlatformOwnerIdentity, str(platform_owner_id))
+        if platform_owner is None or not platform_owner.is_active:
+            request.session.clear()
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Owner session is invalid or inactive.")
+        return resolve_tenant_for_google_sub(platform_db, platform_owner.google_sub)
 
 
 def get_google_authenticated_owner(
@@ -16,6 +39,26 @@ def get_google_authenticated_owner(
     db: Session = Depends(get_db),
 ) -> Owner:
     """Validate the Google-authenticated owner session."""
+
+    if settings.tenancy_mode == "database_per_tenant":
+        platform_owner_id = request.session.get("platform_owner_id")
+        if not platform_owner_id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+        try:
+            platform_factory = get_platform_session_factory()
+            with platform_factory() as platform_db:
+                platform_owner = platform_db.get(PlatformOwnerIdentity, str(platform_owner_id))
+                if platform_owner is None or not platform_owner.is_active:
+                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Owner session is invalid or inactive.")
+                tenant_context = resolve_tenant_for_google_sub(platform_db, platform_owner.google_sub)
+                with tenant_engine_manager.session(tenant_context) as tenant_db:
+                    owner = resolve_tenant_local_owner(tenant_db, platform_owner, tenant_context)
+                    tenant_db.expunge(owner)
+                    return owner
+        except HTTPException as exc:
+            if exc.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN):
+                request.session.clear()
+            raise
 
     owner_id = request.session.get("owner_id")
 
@@ -53,8 +96,8 @@ def get_google_authenticated_owner(
 
 def get_current_owner(
     request: Request,
-    owner: Owner = Depends(get_google_authenticated_owner),
-    db: Session = Depends(get_db),
+    owner: Owner = Depends(get_compatible_owner),
+    db: Session = Depends(get_compatible_db),
 ) -> Owner:
     """
     Require app-password verification when enabled.

@@ -3,13 +3,18 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import JSONResponse
+from app.db.idempotency import get_idempotent_response, save_idempotent_response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.platform.compat import get_compatible_db
+
+# Compatibility name retained for the existing route signatures.
+get_db = get_compatible_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
 from app.modules.finance.models import Obligation
@@ -230,9 +235,19 @@ def list_batches(
 @router.post("/batches", status_code=status.HTTP_201_CREATED)
 def create_batch(
     body: StockBatchIn,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/trading/batches",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
     batch_id = body.id or uuid.uuid4()
     batch_no = body.batch_no.strip()
     supplier = body.supplier.strip()
@@ -328,9 +343,19 @@ def update_batch(
 def add_stock_sale(
     batch_id: uuid.UUID,
     body: StockSaleIn,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path=f"/api/trading/batches/{batch_id}/sales",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
     batch = db.scalar(
         select(StockBatch)
         .where(StockBatch.id == batch_id, StockBatch.owner_id == owner.id)
@@ -459,9 +484,19 @@ def list_direct_deals(
 @router.post("/direct-deals", status_code=status.HTTP_201_CREATED)
 def create_direct_deal(
     body: DirectDealIn,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/trading/direct-deals",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
     deal = DirectTradingDeal(
         owner_id=owner.id,
         deal_ref=body.deal_ref.strip(),

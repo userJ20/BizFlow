@@ -1,9 +1,29 @@
-
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { getLinkedDueDates, type LinkedDueDate } from "@/lib/reminders";
+import { api } from "@/lib/api";
+
+const formatInr = (value: string | number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(Number(value) || 0);
+
+type Obligation = {
+  id: string;
+  direction: "receivable" | "payable";
+  source: string;
+  party_name: string;
+  raised_on: string;
+  amount: string;
+  paid: string;
+  outstanding: string;
+  status: string;
+  due_date: string | null;
+  reminder: string | null;
+};
 
 function localToday() {
   const now = new Date();
@@ -21,6 +41,14 @@ function prettyDate(value: string) {
   });
 }
 
+function daysBetween(fromIso: string, toIso: string) {
+  const [fy, fm, fd] = fromIso.split("-").map(Number);
+  const [ty, tm, td] = toIso.split("-").map(Number);
+  const fromMs = Date.UTC(fy, fm - 1, fd);
+  const toMs = Date.UTC(ty, tm - 1, td);
+  return Math.max(0, Math.round((toMs - fromMs) / 86_400_000));
+}
+
 export default function LinkedDueDates({
   compact = false,
   limit,
@@ -28,101 +56,139 @@ export default function LinkedDueDates({
   compact?: boolean;
   limit?: number;
 }) {
-  const [items, setItems] = useState<LinkedDueDate[]>([]);
+  const [obligations, setObligations] = useState<Obligation[]>([]);
   const [today, setToday] = useState("");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     setToday(localToday());
-    setItems(getLinkedDueDates());
+    let active = true;
+    api
+      .get<Obligation[]>("/api/finance/obligations")
+      .then((rows) => {
+        if (active) setObligations(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (active) setObligations([]);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const visible = useMemo(() => {
-    const filtered = items.filter((item) => item.dueDate >= today);
-    return typeof limit === "number" ? filtered.slice(0, limit) : filtered;
-  }, [items, today, limit]);
+  const overdue = useMemo(() => {
+    if (!today) return [];
+    return obligations
+      .filter(
+        (o) =>
+          o.due_date !== null &&
+          o.due_date < today &&
+          Number(o.outstanding) > 0
+      )
+      .sort((a, b) => (a.due_date! < b.due_date! ? -1 : 1));
+  }, [obligations, today]);
 
-  const overdue = useMemo(
-    () => items.filter((item) => item.dueDate < today),
-    [items, today],
-  );
+  const upcoming = useMemo(() => {
+    if (!today) return [];
+    return obligations
+      .filter(
+        (o) =>
+          o.due_date !== null &&
+          o.due_date >= today &&
+          Number(o.outstanding) > 0
+      )
+      .sort((a, b) => (a.due_date! < b.due_date! ? -1 : 1));
+  }, [obligations, today]);
 
-  const rows = [...overdue, ...visible];
+  const allRows = [...overdue, ...upcoming];
+  const rows = typeof limit === "number" ? allRows.slice(0, limit) : allRows;
 
   return (
-    <section className="rounded-xl border border-[#252d27] bg-[#101511] p-4 sm:p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+    <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5">
+      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-base font-semibold text-[#edf2ed]">
             Notifications
           </h2>
           <p className="mt-1 text-xs text-[#879188]">
-            Important reminders collected from your business modules.
+            Overdue and upcoming financial obligations.
           </p>
         </div>
 
-        <span className="rounded-full border border-[#303a32] px-2.5 py-1 text-[11px] text-[#aab4ab]">
-          {items.length} total
-        </span>
+        <div className="flex items-center gap-2">
+          {overdue.length > 0 && (
+            <span className="rounded-full border border-[#7b433d] bg-[#281a18] px-2.5 py-1 text-[11px] font-medium text-[#f0b5aa]">
+              {overdue.length} overdue
+            </span>
+          )}
+          <span className="rounded-full border border-[#303a32] px-2.5 py-1 text-[11px] text-[#aab4ab]">
+            {allRows.length} total
+          </span>
+        </div>
       </div>
 
-      {rows.length === 0 ? (
+      {loading ? (
         <p className="rounded-lg border border-dashed border-[#303a32] px-4 py-7 text-center text-sm text-[#879188]">
-          No notifications found. Add an optional due date to a record in its
-          business module.
+          Loading notifications…
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-[#303a32] px-4 py-7 text-center text-sm text-[#879188]">
+          No overdue or upcoming obligations.
         </p>
       ) : (
-        <div className={compact ? "space-y-2" : "space-y-2.5"}>
+        <div className="space-y-2">
           {rows.map((item) => {
-            const isOverdue = item.dueDate < today;
-            const isToday = item.dueDate === today;
+            const isOverdue = item.due_date !== null && item.due_date < today;
+            const daysOver =
+              isOverdue && item.due_date ? daysBetween(item.due_date, today) : 0;
 
             return (
-              <div
+              <Link
                 key={item.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#252d27] bg-[#0c100d] p-3"
+                href="/payments"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 transition hover:border-[#3b4b3e]"
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-medium text-[#e5ebe5]">
-                      {item.title}
-                    </p>
-
-                    <span className="rounded-full border border-[#303a32] px-2 py-0.5 text-[10px] text-[#aab4ab]">
+                    <span className="truncate text-sm font-medium text-[#f0f2ee]">
+                      {item.party_name}
+                    </span>
+                    <span className="rounded border border-[#2e3830] bg-[#1a201b] px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-[#9ca59d]">
+                      {item.direction}
+                    </span>
+                    <span className="text-[11px] text-[#858d85]">
                       {item.source}
                     </span>
-
-                    {isOverdue && (
-                      <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-[10px] text-red-300">
-                        Overdue
-                      </span>
-                    )}
-
-                    {isToday && (
-                      <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
-                        Due today
-                      </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#858d85]">
+                    <span>Due: {item.due_date ? prettyDate(item.due_date) : "—"}</span>
+                    {!compact && (
+                      <>
+                        <span>Original: {formatInr(item.amount)}</span>
+                        <span>Paid: {formatInr(item.paid)}</span>
+                      </>
                     )}
                   </div>
-
-                  <p className="mt-1 text-xs text-[#879188]">
-                    {item.party}
-                    {item.detail ? ` · ${item.detail}` : ""}
-                  </p>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <span className="whitespace-nowrap text-xs tabular-nums text-[#c2ccc3]">
-                    {prettyDate(item.dueDate)}
-                  </span>
-
-                  <Link
-                    href={item.href}
-                    className="text-xs font-medium text-[#70d49a] hover:underline"
+                <div className="text-right">
+                  <div className="text-sm font-semibold tabular-nums text-[#f0f2ee]">
+                    {formatInr(item.outstanding)}
+                  </div>
+                  <div
+                    className={`mt-0.5 text-[11px] font-medium ${
+                      isOverdue ? "text-[#f0b5aa]" : "text-[#64c990]"
+                    }`}
                   >
-                    Open module →
-                  </Link>
+                    {isOverdue
+                      ? `${daysOver} ${daysOver === 1 ? "day" : "days"} overdue`
+                      : "Upcoming"}
+                  </div>
                 </div>
-              </div>
+              </Link>
             );
           })}
         </div>

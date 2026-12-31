@@ -1,12 +1,17 @@
 import uuid
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import JSONResponse
+from app.db.idempotency import get_idempotent_response, save_idempotent_response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.platform.compat import get_compatible_db
+
+# Compatibility name retained for the existing route signatures.
+get_db = get_compatible_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
 from app.modules.other_profits.models import Investment, InvestmentEntry
@@ -69,9 +74,20 @@ def list_investments(db: Session = Depends(get_db), owner: Owner = Depends(get_c
 @router.post("/investments", status_code=status.HTTP_201_CREATED)
 def create_investment(
     body: InvestmentIn,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/other-profits/investments",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
+
     row = Investment(
         owner_id=owner.id,
         name=body.name.strip(),
@@ -82,9 +98,20 @@ def create_investment(
         notes=body.notes.strip(),
     )
     db.add(row)
+    db.flush()
+    result = investment_view(db, row, owner.id)
+    save_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/other-profits/investments",
+        idempotency_key=x_idempotency_key,
+        status_code=status.HTTP_201_CREATED,
+        response_body=result,
+    )
     db.commit()
     db.refresh(row)
-    return investment_view(db, row, owner.id)
+    return result
 
 
 @router.post("/investments/{inv_id}/entries", status_code=status.HTTP_201_CREATED)

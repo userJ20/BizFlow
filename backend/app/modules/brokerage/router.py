@@ -3,13 +3,18 @@ from decimal import Decimal, ROUND_HALF_UP
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import JSONResponse
+from app.db.idempotency import get_idempotent_response, save_idempotent_response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.auth.dependencies import get_current_owner
-from app.db.session import get_db
+from app.platform.compat import get_compatible_db
+
+# Compatibility name retained for the existing route signatures.
+get_db = get_compatible_db
 from app.models.customer import Customer
 from app.models.owner import Owner
 from app.models.supplier import Supplier
@@ -39,14 +44,17 @@ class BrokerageDealIn(BaseModel):
     currency: Literal["INR", "USD"] = "INR"
     exchange_rate: Decimal | None = Field(default=None, gt=0)
 
-    total_carats: Decimal = Field(gt=0)
-    rate_per_carat: Decimal = Field(gt=0)
+    total_carats: Decimal = Field(default=Decimal("0"), ge=0)
+    rate_per_carat: Decimal = Field(default=Decimal("0"), ge=0)
 
     discount_type: Literal["percent", "fixed"] = "percent"
     discount_value: Decimal = Field(default=Decimal("0"), ge=0)
 
-    brokerage_percent: Decimal = Field(gt=0)
+    brokerage_percent: Decimal = Field(default=Decimal("1"), ge=0)
     brokerage_payer: Literal["seller", "buyer"] = "seller"
+
+    status: Literal["under_negotiation", "confirmed", "cancelled"] = "confirmed"
+    negotiation_notes: str | None = None
 
     is_collaboration: bool = False
     collaborator_name: str | None = Field(default=None, max_length=255)
@@ -58,6 +66,11 @@ class BrokerageDealIn(BaseModel):
 
 
 def _compute_deal(body: BrokerageDealIn):
+    if body.status == "confirmed":
+        if body.total_carats <= 0 or body.rate_per_carat <= 0:
+            raise HTTPException(400, "Total carats and rate per carat must be > 0 for confirmed deals")
+        if body.brokerage_percent <= 0:
+            raise HTTPException(400, "Brokerage percentage must be > 0 for confirmed deals")
     if body.currency == "USD" and (body.exchange_rate is None or body.exchange_rate <= 0):
         raise HTTPException(400, "Manual exchange_rate > 0 is required for USD deals")
 
@@ -77,7 +90,7 @@ def _compute_deal(body: BrokerageDealIn):
     inr_final = final_amt if body.currency == "INR" else q2(final_amt * rate)
 
     brok_amt = q2(final_amt * body.brokerage_percent / Decimal("100"))
-    if brok_amt <= 0:
+    if body.status == "confirmed" and brok_amt <= 0:
         raise HTTPException(400, "Brokerage amount must be positive")
     inr_brok = brok_amt if body.currency == "INR" else q2(brok_amt * rate)
 
@@ -221,7 +234,9 @@ def _serialize(deal: BrokerageDeal) -> dict:
         "primary_broker_share": str(deal.primary_broker_share),
         "inr_primary_broker_share": str(deal.inr_primary_broker_share),
         "collaboration_notes": deal.collaboration_notes,
+        "negotiation_notes": deal.negotiation_notes,
         "notes": deal.notes,
+        "status": deal.status,
         "finance_obligation_id": str(deal.finance_obligation_id) if deal.finance_obligation_id else None,
         "collaborator_obligation_id": str(deal.collaborator_obligation_id) if deal.collaborator_obligation_id else None,
     }
@@ -229,23 +244,44 @@ def _serialize(deal: BrokerageDeal) -> dict:
 
 @router.get("")
 def list_brokerage_deals(
+    deal_status: Literal["under_negotiation", "confirmed", "cancelled"] | None = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    query = select(BrokerageDeal).where(BrokerageDeal.owner_id == owner.id)
+    if deal_status is not None:
+        query = query.where(BrokerageDeal.status == deal_status)
     rows = db.scalars(
-        select(BrokerageDeal)
-        .where(BrokerageDeal.owner_id == owner.id)
+        query
         .order_by(BrokerageDeal.deal_date.desc())
     ).all()
     return [_serialize(r) for r in rows]
 
 
+@router.get("/{deal_id}")
+def get_brokerage_deal(deal_id: uuid.UUID, db: Session = Depends(get_db), owner: Owner = Depends(get_current_owner)):
+    deal = db.scalar(select(BrokerageDeal).where(BrokerageDeal.id == deal_id, BrokerageDeal.owner_id == owner.id))
+    if not deal:
+        raise HTTPException(404, "Brokerage deal not found")
+    return _serialize(deal)
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_brokerage_deal(
     body: BrokerageDealIn,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/brokerage",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
     _validate_parties(db, owner.id, body)
     calc = _compute_deal(body)
     deal_date = body.deal_date or date.today()
@@ -257,42 +293,45 @@ def create_brokerage_deal(
     payer_cust_id = body.buyer_customer_id if body.brokerage_payer == "buyer" else None
     payer_supp_id = body.seller_supplier_id if body.brokerage_payer == "seller" else None
 
-    ob = _sync_obligation(
-        db,
-        owner.id,
-        None,
-        direction="receivable",
-        source="brokerage",
-        party_name=payer_name,
-        customer_id=payer_cust_id,
-        supplier_id=payer_supp_id,
-        raised_on=deal_date,
-        due_date=due_date,
-        inr_amount=calc["inr_brokerage_amount"],
-        currency=body.currency,
-        exchange_rate=body.exchange_rate if body.currency == "USD" else None,
-        foreign_amount=calc["brokerage_amount"] if body.currency == "USD" else None,
-    )
-
+    ob_id = None
     collab_ob_id = None
-    if body.is_collaboration and calc["inr_collaborator_share"] and calc["inr_collaborator_share"] > 0:
-        collab_ob = _sync_obligation(
+    if body.status == "confirmed" and calc["inr_brokerage_amount"] > 0:
+        ob = _sync_obligation(
             db,
             owner.id,
             None,
-            direction="payable",
-            source="brokerage_collaboration",
-            party_name=body.collaborator_name.strip(),
-            customer_id=None,
-            supplier_id=None,
+            direction="receivable",
+            source="brokerage",
+            party_name=payer_name,
+            customer_id=payer_cust_id,
+            supplier_id=payer_supp_id,
             raised_on=deal_date,
             due_date=due_date,
-            inr_amount=calc["inr_collaborator_share"],
+            inr_amount=calc["inr_brokerage_amount"],
             currency=body.currency,
             exchange_rate=body.exchange_rate if body.currency == "USD" else None,
-            foreign_amount=calc["collaborator_share"] if body.currency == "USD" else None,
+            foreign_amount=calc["brokerage_amount"] if body.currency == "USD" else None,
         )
-        collab_ob_id = collab_ob.id
+        ob_id = ob.id
+
+        if body.is_collaboration and calc["inr_collaborator_share"] and calc["inr_collaborator_share"] > 0:
+            collab_ob = _sync_obligation(
+                db,
+                owner.id,
+                None,
+                direction="payable",
+                source="brokerage_collaboration",
+                party_name=body.collaborator_name.strip(),
+                customer_id=None,
+                supplier_id=None,
+                raised_on=deal_date,
+                due_date=due_date,
+                inr_amount=calc["inr_collaborator_share"],
+                currency=body.currency,
+                exchange_rate=body.exchange_rate if body.currency == "USD" else None,
+                foreign_amount=calc["collaborator_share"] if body.currency == "USD" else None,
+            )
+            collab_ob_id = collab_ob.id
 
     deal = BrokerageDeal(
         owner_id=owner.id,
@@ -327,14 +366,27 @@ def create_brokerage_deal(
         primary_broker_share=calc["primary_broker_share"],
         inr_primary_broker_share=calc["inr_primary_broker_share"],
         collaboration_notes=body.collaboration_notes,
+        negotiation_notes=body.negotiation_notes,
         notes=body.notes,
-        finance_obligation_id=ob.id,
+        status=body.status,
+        finance_obligation_id=ob_id,
         collaborator_obligation_id=collab_ob_id,
     )
     db.add(deal)
+    db.flush()
+    result = _serialize(deal)
+    save_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/brokerage",
+        idempotency_key=x_idempotency_key,
+        status_code=status.HTTP_201_CREATED,
+        response_body=result,
+    )
     db.commit()
     db.refresh(deal)
-    return _serialize(deal)
+    return result
 
 
 @router.put("/{deal_id}")
@@ -361,42 +413,43 @@ def update_brokerage_deal(
     payer_cust_id = body.buyer_customer_id if body.brokerage_payer == "buyer" else None
     payer_supp_id = body.seller_supplier_id if body.brokerage_payer == "seller" else None
 
-    ob = _sync_obligation(
-        db,
-        owner.id,
-        deal.finance_obligation_id,
-        direction="receivable",
-        source="brokerage",
-        party_name=payer_name,
-        customer_id=payer_cust_id,
-        supplier_id=payer_supp_id,
-        raised_on=deal_date,
-        due_date=due_date,
-        inr_amount=calc["inr_brokerage_amount"],
-        currency=body.currency,
-        exchange_rate=body.exchange_rate if body.currency == "USD" else None,
-        foreign_amount=calc["brokerage_amount"] if body.currency == "USD" else None,
-    )
-    deal.finance_obligation_id = ob.id
-
-    if body.is_collaboration and calc["inr_collaborator_share"] and calc["inr_collaborator_share"] > 0:
-        collab_ob = _sync_obligation(
+    if body.status == "confirmed" and calc["inr_brokerage_amount"] > 0:
+        ob = _sync_obligation(
             db,
             owner.id,
-            deal.collaborator_obligation_id,
-            direction="payable",
-            source="brokerage_collaboration",
-            party_name=body.collaborator_name.strip(),
-            customer_id=None,
-            supplier_id=None,
+            deal.finance_obligation_id,
+            direction="receivable",
+            source="brokerage",
+            party_name=payer_name,
+            customer_id=payer_cust_id,
+            supplier_id=payer_supp_id,
             raised_on=deal_date,
             due_date=due_date,
-            inr_amount=calc["inr_collaborator_share"],
+            inr_amount=calc["inr_brokerage_amount"],
             currency=body.currency,
             exchange_rate=body.exchange_rate if body.currency == "USD" else None,
-            foreign_amount=calc["collaborator_share"] if body.currency == "USD" else None,
+            foreign_amount=calc["brokerage_amount"] if body.currency == "USD" else None,
         )
-        deal.collaborator_obligation_id = collab_ob.id
+        deal.finance_obligation_id = ob.id
+
+        if body.is_collaboration and calc["inr_collaborator_share"] and calc["inr_collaborator_share"] > 0:
+            collab_ob = _sync_obligation(
+                db,
+                owner.id,
+                deal.collaborator_obligation_id,
+                direction="payable",
+                source="brokerage_collaboration",
+                party_name=body.collaborator_name.strip(),
+                customer_id=None,
+                supplier_id=None,
+                raised_on=deal_date,
+                due_date=due_date,
+                inr_amount=calc["inr_collaborator_share"],
+                currency=body.currency,
+                exchange_rate=body.exchange_rate if body.currency == "USD" else None,
+                foreign_amount=calc["collaborator_share"] if body.currency == "USD" else None,
+            )
+            deal.collaborator_obligation_id = collab_ob.id
 
     deal.deal_date = deal_date
     deal.due_date = due_date
@@ -429,7 +482,9 @@ def update_brokerage_deal(
     deal.primary_broker_share = calc["primary_broker_share"]
     deal.inr_primary_broker_share = calc["inr_primary_broker_share"]
     deal.collaboration_notes = body.collaboration_notes
+    deal.negotiation_notes = body.negotiation_notes
     deal.notes = body.notes
+    deal.status = body.status
 
     db.commit()
     db.refresh(deal)

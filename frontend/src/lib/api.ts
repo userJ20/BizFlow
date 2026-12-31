@@ -21,12 +21,28 @@ export async function apiRequest<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      ...options,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch (error) {
+    const method = (options.method || "GET").toUpperCase();
+    const queueable = method === "POST" || method === "PUT" || method === "PATCH";
+    const isAuth = path.startsWith("/auth/") || path.startsWith("/api/auth/");
+    if (error instanceof TypeError && typeof window !== "undefined" && queueable && !isAuth && typeof options.body === "string") {
+      const { enqueueTransaction } = await import("./offlineQueue");
+      const payload = JSON.parse(String(options.body));
+      const transactionId = payload && typeof payload === "object" && "id" in payload ? String(payload.id) : crypto.randomUUID();
+      if (payload && typeof payload === "object" && !("id" in payload)) payload.id = transactionId;
+      await enqueueTransaction(path, method as "POST" | "PUT" | "PATCH", payload);
+      return { queued: true, transaction_id: transactionId } as T;
+    }
+    throw error;
+  }
 
   if (response.status === 204) {
     return undefined as T;

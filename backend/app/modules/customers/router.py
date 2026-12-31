@@ -6,10 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
 from app.models.customer import Customer
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
+from app.platform.compat import get_compatible_db
 from app.modules.customers.schemas import (
     CustomerCreate,
     CustomerResponse,
@@ -24,7 +24,7 @@ router = APIRouter(
 
 @router.get("", response_model=list[CustomerResponse])
 def list_customers(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     statement = (
@@ -43,7 +43,7 @@ def list_customers(
 )
 def create_customer(
     payload: CustomerCreate,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     customer = Customer(
@@ -65,7 +65,7 @@ def create_customer(
 @router.get("/{customer_id}", response_model=CustomerResponse)
 def get_customer(
     customer_id: UUID,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     statement = select(Customer).where(
@@ -88,7 +88,7 @@ def get_customer(
 def update_customer(
     customer_id: UUID,
     payload: CustomerUpdate,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     customer = db.scalar(
@@ -129,7 +129,7 @@ def update_customer(
 )
 def delete_customer(
     customer_id: UUID,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_compatible_db),
     owner: Owner = Depends(get_current_owner),
 ):
     customer = db.scalar(

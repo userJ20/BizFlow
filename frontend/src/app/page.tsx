@@ -1,89 +1,93 @@
-"use client";
-
 import Link from "next/link";
-import { useEffect, useState } from "react";
 
-const OWNER_NAME_KEY = "bizflow.ownerName";
-
-function getGreeting(date: Date) {
-  const hour = date.getHours();
-
-  if (hour >= 5 && hour < 12) return "Good morning";
-  if (hour >= 12 && hour < 17) return "Good afternoon";
-  if (hour >= 17 && hour < 21) return "Good evening";
-  return "Good night";
-}
+const CAPABILITIES = [
+  {
+    title: "Business Operations",
+    description:
+      "Manage Trading, Brokerage, Jewellery, Customers and Suppliers.",
+  },
+  {
+    title: "Financial Management",
+    description:
+      "Manage payments, receivables, payables, Cash Book, Bank Book and ledgers.",
+  },
+  {
+    title: "Business Overview",
+    description:
+      "Track business activity, due dates, notifications and financial reports.",
+  },
+] as const;
 
 export default function WelcomePage() {
-  const [ownerName, setOwnerName] = useState("Owner");
-  const [greeting, setGreeting] = useState("Welcome");
-
-  useEffect(() => {
-    const savedName = window.localStorage.getItem(OWNER_NAME_KEY);
-    if (savedName?.trim()) setOwnerName(savedName.trim());
-
-    const updateGreeting = () => setGreeting(getGreeting(new Date()));
-    updateGreeting();
-
-    const intervalId = window.setInterval(updateGreeting, 60_000);
-    return () => window.clearInterval(intervalId);
-  }, []);
-
-  function handleNameChange(value: string) {
-    setOwnerName(value);
-    window.localStorage.setItem(OWNER_NAME_KEY, value);
-  }
-
   return (
-    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#090d0a] px-6 text-[#f3f5f1]">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_42%,rgba(38,119,75,0.16),transparent_58%)]" />
-
-      <div className="relative z-10 flex w-full max-w-xl flex-col items-center text-center">
-        <div className="mb-16 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#31513b] bg-[#14251a] text-lg font-semibold text-[#83d6a2]">
-            B
-          </div>
-          <span className="text-sm font-semibold tracking-[0.28em] text-[#dce5dd]">
-            BIZFLOW
-          </span>
-        </div>
-
-        <p className="mb-3 text-sm tracking-wide text-[#8fa095]">{greeting},</p>
-        <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
-          {ownerName.trim() || "Owner"}.
-        </h1>
-
-        <p className="mt-5 max-w-md text-sm leading-7 text-[#89958c]">
-          Your business workspace is getting ready.
-        </p>
-
-        <div className="mt-10 w-full max-w-xs text-left">
-          <label
-            htmlFor="owner-name"
-            className="mb-2 block text-xs font-medium text-[#87958b]"
+    <main className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
+      <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-6 py-8 sm:px-10 lg:px-14">
+        <header className="flex items-center justify-between">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-3 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            aria-label="BizFlow home"
           >
-            Owner display name
-          </label>
-          <input
-            id="owner-name"
-            value={ownerName === "Owner" ? "" : ownerName}
-            onChange={(event) => handleNameChange(event.target.value)}
-            placeholder="Enter owner name"
-            className="w-full rounded-xl border border-[#29372d] bg-[#101712] px-4 py-3 text-sm text-[#f3f5f1] outline-none transition placeholder:text-[#657168] focus:border-[#43865b]"
-          />
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm font-semibold text-[var(--accent)]">
+              B
+            </span>
+            <span className="text-xs font-semibold tracking-[0.26em] text-[var(--foreground)]">
+              BIZFLOW
+            </span>
+          </Link>
+          <span className="hidden text-[11px] font-medium uppercase tracking-[0.2em] text-[var(--muted)] sm:block">
+            Private workspace
+          </span>
+        </header>
+
+        <div className="flex flex-1 flex-col justify-center py-14 lg:py-12">
+          <section className="max-w-2xl">
+            <div className="mb-6 flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.2em] text-[var(--accent)]">
+              <span className="h-px w-8 bg-[var(--border)]" />
+              BUSINESS MANAGEMENT, REFINED.
+            </div>
+
+            <h1 className="text-4xl font-medium leading-[1.08] tracking-[-0.03em] text-[var(--foreground)] sm:text-5xl lg:text-6xl">
+              Welcome to BizFlow.
+            </h1>
+
+            <p className="mt-5 max-w-xl text-base leading-7 text-[var(--muted)] sm:text-lg sm:leading-8">
+              One workspace to manage your business operations, financial records
+              and transactions with clarity and control.
+            </p>
+
+            <div className="mt-8">
+              <Link
+                href="/login"
+                className="inline-flex min-h-12 items-center justify-center gap-2.5 rounded-lg bg-[var(--foreground)] px-6 py-3 text-sm font-semibold text-[var(--background)] transition hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]"
+              >
+                <span>Continue to BizFlow</span>
+                <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+          </section>
+
+          <section
+            aria-label="Platform capabilities"
+            className="mt-14 grid gap-6 border-t border-[var(--border)] pt-10 sm:grid-cols-3 sm:gap-8"
+          >
+            {CAPABILITIES.map((item) => (
+              <div key={item.title} className="space-y-2">
+                <h2 className="text-sm font-semibold tracking-[-0.01em] text-[var(--foreground)]">
+                  {item.title}
+                </h2>
+                <p className="text-sm leading-6 text-[var(--muted)]">
+                  {item.description}
+                </p>
+              </div>
+            ))}
+          </section>
         </div>
 
-        <Link
-          href="/login"
-          className="mt-5 flex w-full max-w-xs items-center justify-center rounded-xl bg-[#26774b] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#318c5b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#83d6a2] focus-visible:ring-offset-2 focus-visible:ring-offset-[#090d0a]"
-        >
-          Sign in to BizFlow
-          <span aria-hidden="true" className="ml-2">→</span>
-        </Link>
-
-        <p className="mt-16 text-[11px] text-[#58645b]">
-          Secure business workspace · Google OAuth 2.0 owner authentication
-        </p>
+        <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border)] pt-5 text-xs text-[var(--muted)]">
+          <span>BizFlow · Private business workspace</span>
+          <span>Protected by Google OAuth 2.0</span>
+        </footer>
       </div>
     </main>
   );

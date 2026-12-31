@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
 import { api, ApiError } from "@/lib/api";
+import { downloadObjectsCsv } from "@/lib/csv";
 
 type EntryType =
   | "Principal Returned"
@@ -312,16 +313,18 @@ export default function OtherProfitsPage() {
     }
   }
 
+  const exportOtherProfits = () => downloadObjectsCsv(`bizflow-other-profits-${new Date().toISOString().slice(0, 10)}.csv`, investments as unknown as Record<string, unknown>[]);
+
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1600px] space-y-6 p-7">
+      <main className="page-shell">
         <header>
           <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">
             BUSINESS / OTHER PROFITS
           </p>
-          <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">
+          <div className="flex items-center justify-between gap-3"><h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">
             Other Profits &amp; Investments
-          </h1>
+          </h1><button type="button" onClick={exportOtherProfits} className="rounded-lg border border-[#347c50] px-3 py-2 text-xs text-[#b8e7c7]">Export CSV</button></div>
           <p className="mt-1 text-sm text-[#879188]">
             Track external investments, principal returns and income
             separately from diamond-business profits.

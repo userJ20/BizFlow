@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
 import { api, ApiError } from "@/lib/api";
+import { downloadObjectsCsv } from "@/lib/csv";
 
 type SupplierProfile = {
   id: string;
@@ -113,6 +114,8 @@ export default function SuppliersPage() {
         (s.email || "").toLowerCase().includes(q),
     );
   }, [suppliers, search]);
+
+  const exportSuppliers = () => downloadObjectsCsv(`bizflow-suppliers-${new Date().toISOString().slice(0, 10)}.csv`, filtered as unknown as Record<string, unknown>[]);
 
   const selected = useMemo(
     () => suppliers.find((s) => s.id === selectedId) ?? null,
@@ -248,16 +251,16 @@ export default function SuppliersPage() {
 
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1500px] space-y-6 p-7">
+      <main className="page-shell">
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">WORKSPACE / SUPPLIERS</p>
             <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">Suppliers</h1>
             <p className="mt-1 text-sm text-[#879188]">PostgreSQL-backed supplier profiles and payables.</p>
           </div>
-          <button className={buttonClass} onClick={() => setShowForm((v) => !v)}>
+          <div className="flex flex-wrap gap-2"><button type="button" className={secondaryButtonClass} onClick={exportSuppliers}>Export CSV</button><button className={buttonClass} onClick={() => setShowForm((v) => !v)}>
             {showForm ? "Cancel" : "+ New Supplier"}
-          </button>
+          </button></div>
         </header>
 
         {message && (

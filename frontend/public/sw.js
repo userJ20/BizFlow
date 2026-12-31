@@ -1,5 +1,9 @@
 
-const CACHE_NAME = "bizflow-static-v2";
+const CACHE_NAME = "bizflow-static-v3";
+
+const isLocalDev =
+  self.location.hostname === "localhost" ||
+  self.location.hostname === "127.0.0.1";
 
 const APP_ASSETS = ["/offline.html", "/icon.svg"];
 
@@ -41,8 +45,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache immutable Next.js build assets.
-  if (url.pathname.startsWith("/_next/static/")) {
+  // Cache immutable Next.js build assets in production only.
+  // In local dev (Turbopack), chunk URLs are not content-hashed, so caching them
+  // causes stale client bundles to hydrate against new server HTML.
+  if (!isLocalDev && url.pathname.startsWith("/_next/static/")) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cached = await cache.match(request);

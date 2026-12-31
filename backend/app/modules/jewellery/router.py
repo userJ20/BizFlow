@@ -2,12 +2,17 @@
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import JSONResponse
+from app.db.idempotency import get_idempotent_response, save_idempotent_response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.platform.compat import get_compatible_db
+
+# Compatibility name retained for the existing route signatures.
+get_db = get_compatible_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
 from app.modules.jewellery.models import (
@@ -90,9 +95,20 @@ def list_purchases(
 @router.post("/purchases", status_code=status.HTTP_201_CREATED)
 def create_purchase(
     body: PurchaseIn,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/jewellery/purchases",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
+
     total = (body.quantity * body.rate).quantize(CENT)
 
     row = JewelleryPurchase(
@@ -109,6 +125,16 @@ def create_purchase(
     )
 
     db.add(row)
+    db.flush()
+    save_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/jewellery/purchases",
+        idempotency_key=x_idempotency_key,
+        status_code=status.HTTP_201_CREATED,
+        response_body={"id": str(row.id), "total": str(row.total)},
+    )
     db.commit()
     db.refresh(row)
     return row
@@ -275,9 +301,19 @@ def list_sales(
 @router.post("/sales", status_code=status.HTTP_201_CREATED)
 def create_sale(
     body: SaleIn,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: Session = Depends(get_db),
     owner: Owner = Depends(get_current_owner),
 ):
+    cached = get_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/jewellery/sales",
+        idempotency_key=x_idempotency_key,
+    )
+    if cached is not None:
+        return JSONResponse(status_code=cached[0], content=cached[1])
     product = db.scalar(
         select(JewelleryProduct).where(
             JewelleryProduct.id == body.product_id,
@@ -303,6 +339,16 @@ def create_sale(
 
     product.sold = True
     db.add(sale)
+    db.flush()
+    save_idempotent_response(
+        db,
+        owner_id=str(owner.id),
+        method="POST",
+        path="/api/jewellery/sales",
+        idempotency_key=x_idempotency_key,
+        status_code=status.HTTP_201_CREATED,
+        response_body={"id": str(sale.id), "selling_price": str(sale.selling_price)},
+    )
     db.commit()
     db.refresh(sale)
     return sale

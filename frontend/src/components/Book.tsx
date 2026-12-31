@@ -2,10 +2,12 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import AppLayout from "@/components/AppLayout";
+import { downloadCsv } from "@/lib/csv";
 
 type Account = { id: string; name: string; kind: "cash" | "bank" };
 type Move = { entry_id: string | null; reversible?: boolean; date: string; party: string; source: string; amount: string; balance: string };
 type Data = { opening: string; closing: string; entries: Move[] };
+type Obligation = { id: string; direction: "receivable" | "payable"; party_name: string; amount: string; paid: string; outstanding: string; currency?: "INR" | "USD"; exchange_rate?: string | null };
 
 const box = "rounded-lg border border-[#303831] bg-[#101411] px-3 py-2 text-sm";
 const money = (v: string | number) => `₹${Number(v).toLocaleString("en-IN")}`;
@@ -30,6 +32,8 @@ export default function Book({ kind }: { kind: "cash" | "bank" }) {
   const [type, setType] = useState("in");
   const [entryId, setEntryId] = useState("");
   const [message, setMessage] = useState("");
+  const [obligations, setObligations] = useState<Obligation[]>([]);
+  const [selectedObligation, setSelectedObligation] = useState("");
 
   const mine = accounts.filter((a) => a.kind === kind);
   const others = accounts.filter((a) => a.kind !== kind);
@@ -39,6 +43,7 @@ export default function Book({ kind }: { kind: "cash" | "bank" }) {
     try {
       const list: Account[] = await api("/accounts");
       setAccounts(list);
+      setObligations(await api("/obligations"));
       const current = chosen || list.find((a) => a.kind === kind)?.id;
       setData(current ? await api(`/accounts/${current}/book`) : null);
     } catch (e) { setMessage((e as Error).message); }
@@ -74,14 +79,22 @@ export default function Book({ kind }: { kind: "cash" | "bank" }) {
     if (saved) { form.reset(); setEntryId(""); }
   }
 
+  async function settle(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const f = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    const ob = obligations.find((row) => row.id === selectedObligation);
+    if (!ob) return;
+    const saved = await run(() => api(`/obligations/${ob.id}/payments`, {
+      id: crypto.randomUUID(), account_id: id, amount: f.amount, currency: ob.currency || "INR",
+      exchange_rate: ob.currency === "USD" ? f.exchange_rate : null, paid_on: f.paid_on,
+      method: kind === "cash" ? "cash" : "bank", reference: f.reference || "", notes: "Cash Book settlement",
+    }));
+    if (saved) { form.reset(); setSelectedObligation(""); }
+  }
+
   function exportCsv() {
-    const cell = (v: string) => `"${(/^[=+@]/.test(v) ? "\'" + v : v).replace(/"/g, '""')}"`;
-    const lines = [["Date", "Details", "Source", "Amount", "Balance"],
-      ...(data?.entries ?? []).map((m) => [m.date, m.party, m.source, String(m.amount), String(m.balance)])];
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([lines.map((l) => l.map(cell).join(",")).join("\n")], { type: "text/csv" }));
-    a.download = `${kind}-book.csv`;
-    a.click();
+    downloadCsv(`bizflow-${kind}-book-${new Date().toISOString().slice(0, 10)}.csv`, ["Date", "Details", "Source", "Amount", "Balance"], (data?.entries ?? []).map((m) => [m.date, m.party, m.source, m.amount, m.balance]));
   }
 
   return (
@@ -121,6 +134,21 @@ export default function Book({ kind }: { kind: "cash" | "bank" }) {
               )}
               <input name="description" required maxLength={500} placeholder={type === "count" ? "Reason for difference" : "Details"} className={box} />
               <button className={`${box} text-[#55d18f]`}>Save entry</button>
+            </form>
+
+            <form onSubmit={settle} className="rounded-lg border border-[#31533c] bg-[#0d1510] p-4">
+              <p className="mb-3 text-sm font-semibold">Settle an existing obligation</p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <select className={box} value={selectedObligation} onChange={(e) => setSelectedObligation(e.target.value)} required>
+                  <option value="">Select obligation...</option>
+                  {obligations.filter((o) => Number(o.outstanding) > 0).map((o) => <option key={o.id} value={o.id}>{o.party_name} · {o.direction} · {o.currency || "INR"} {o.outstanding}</option>)}
+                </select>
+                <input name="amount" type="number" min="0.01" step="0.01" required placeholder="Payment amount" className={box} />
+                <input name="paid_on" type="date" defaultValue={today()} required className={box} />
+                {obligations.find((o) => o.id === selectedObligation)?.currency === "USD" && <input name="exchange_rate" type="number" min="0.0001" step="0.0001" required placeholder="USD → INR rate" className={box} />}
+                <input name="reference" maxLength={100} placeholder="Reference (optional)" className={box} />
+                <button className={`${box} text-[#55d18f]`}>Record settlement</button>
+              </div>
             </form>
 
             <ul className="space-y-2">

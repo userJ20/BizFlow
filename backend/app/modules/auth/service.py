@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.owner import Owner
+from app.platform.models import PlatformOwnerIdentity
+from app.platform.resolution import TenantContext, resolve_tenant_for_google_sub
 
 
 # Google OAuth client
@@ -32,17 +34,38 @@ oauth.register(
 
 def ensure_google_configured() -> None:
     """Ensure Google OAuth credentials are configured."""
-    if not settings.owner_email or not settings.owner_email.strip():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The authorized owner email is not configured.",
-        )
-
     if not settings.google_client_id or not settings.google_client_secret:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google authentication is not configured.",
         )
+    if settings.tenancy_mode != "database_per_tenant" and (not settings.owner_email or not settings.owner_email.strip()):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The authorized owner email is not configured.",
+        )
+
+
+def validate_google_userinfo(userinfo: dict[str, Any]) -> tuple[str, str, bool]:
+    """Validate the stable Google subject and verified-email claim."""
+    google_sub = userinfo.get("sub")
+    email = userinfo.get("email")
+    email_verified = userinfo.get("email_verified", False)
+    if not google_sub or not email:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google did not return a valid identity.")
+    if email_verified is not True:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your Google email must be verified.")
+    return str(google_sub), str(email).strip().lower(), True
+
+
+def resolve_platform_authentication(db: Session, userinfo: dict[str, Any]) -> tuple[PlatformOwnerIdentity, TenantContext]:
+    """Resolve a pre-provisioned platform owner and active tenant."""
+    google_sub, normalized_email, _ = validate_google_userinfo(userinfo)
+    identity = db.scalar(select(PlatformOwnerIdentity).where(PlatformOwnerIdentity.google_sub == google_sub))
+    if identity is None or identity.email != normalized_email:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This Google account is not assigned to a BizFlow tenant.")
+    context = resolve_tenant_for_google_sub(db, google_sub)
+    return identity, context
 
 
 def get_or_create_owner(
@@ -51,23 +74,7 @@ def get_or_create_owner(
 ) -> Owner:
     """Validate Google's identity and retrieve the authorized BizFlow owner."""
 
-    google_sub = userinfo.get("sub")
-    email = userinfo.get("email")
-    email_verified = userinfo.get("email_verified", False)
-
-    if not google_sub or not email:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Google did not return a valid identity.",
-        )
-
-    if email_verified is not True:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your Google email must be verified.",
-        )
-
-    normalized_email = email.strip().lower()
+    google_sub, normalized_email, _ = validate_google_userinfo(userinfo)
     authorized_email = (settings.owner_email or "").strip().lower()
 
     if not authorized_email:

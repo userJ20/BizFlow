@@ -7,7 +7,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.platform.compat import get_compatible_db
+
+# Compatibility name retained for the existing route signatures.
+get_db = get_compatible_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_google_authenticated_owner
 from app.modules.settings.audit import append_audit_event

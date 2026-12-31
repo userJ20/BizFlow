@@ -107,7 +107,9 @@ class BrokerageDeal(Base):
     primary_broker_share: Mapped[Decimal] = mapped_column(Money, nullable=False)
     inr_primary_broker_share: Mapped[Decimal] = mapped_column(Money, nullable=False)
     collaboration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    negotiation_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="confirmed", server_default="confirmed", nullable=False)
 
     finance_obligation_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     collaborator_obligation_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)

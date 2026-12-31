@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
 import { api } from "@/lib/api";
+import { downloadCsv } from "@/lib/csv";
 
 type Obligation = {
   id: string;
@@ -14,7 +15,45 @@ type Obligation = {
   paid: string | number;
   outstanding: string | number;
   status: string;
+  raised_on?: string;
+  due_date?: string | null;
 };
+
+type DatePreset =
+  | "all"
+  | "today"
+  | "week"
+  | "month"
+  | "quarter"
+  | "year"
+  | "custom";
+
+function toIsoDate(d: Date) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getPresetRange(preset: DatePreset): { start: string; end: string } | null {
+  if (preset === "all" || preset === "custom") return null;
+  const now = new Date();
+  const end = toIsoDate(now);
+  if (preset === "today") return { start: end, end };
+  if (preset === "week") {
+    const start = new Date(now);
+    start.setDate(now.getDate() - now.getDay());
+    return { start: toIsoDate(start), end };
+  }
+  if (preset === "month") {
+    return { start: toIsoDate(new Date(now.getFullYear(), now.getMonth(), 1)), end };
+  }
+  if (preset === "quarter") {
+    const qMonth = Math.floor(now.getMonth() / 3) * 3;
+    return { start: toIsoDate(new Date(now.getFullYear(), qMonth, 1)), end };
+  }
+  return { start: toIsoDate(new Date(now.getFullYear(), 0, 1)), end };
+}
 
 type ReportTab = "Overview" | "Receivables & Payables" | "Activity Register";
 
@@ -65,6 +104,9 @@ export default function FinancialReportsPage() {
   const [direction, setDirection] = useState("all");
   const [source, setSource] = useState("all");
   const [search, setSearch] = useState("");
+  const [datePreset, setDatePreset] = useState<DatePreset>("all");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -86,8 +128,25 @@ export default function FinancialReportsPage() {
     };
   }, []);
 
+  const dateFilteredObligations = useMemo(() => {
+    const range =
+      datePreset === "custom"
+        ? customStart || customEnd
+          ? { start: customStart || "0000-01-01", end: customEnd || "9999-12-31" }
+          : null
+        : getPresetRange(datePreset);
+
+    if (!range) return obligations;
+
+    return obligations.filter((item) => {
+      const d = item.raised_on || "";
+      if (!d) return true;
+      return d >= range.start && d <= range.end;
+    });
+  }, [obligations, datePreset, customStart, customEnd]);
+
   const totals = useMemo(() => {
-    return obligations.reduce(
+    return dateFilteredObligations.reduce(
       (result, item) => {
         const outstanding = amount(item.outstanding);
         const paid = amount(item.paid);
@@ -109,7 +168,7 @@ export default function FinancialReportsPage() {
         obligationValue: 0,
       }
     );
-  }, [obligations]);
+  }, [dateFilteredObligations]);
 
   const sourceSummary = useMemo(() => {
     const grouped = new Map<
@@ -122,7 +181,7 @@ export default function FinancialReportsPage() {
       }
     >();
 
-    for (const item of obligations) {
+    for (const item of dateFilteredObligations) {
       const key = item.source || "Other";
       const current = grouped.get(key) ?? {
         receivable: 0,
@@ -198,24 +257,7 @@ export default function FinancialReportsPage() {
       item.status,
     ]);
 
-    const csv = [header, ...rows]
-      .map((row) =>
-        row
-          .map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`)
-          .join(",")
-      )
-      .join("\r\n");
-
-    const blob = new Blob(["\uFEFF" + csv], {
-      type: "text/csv;charset=utf-8;",
-    });
-
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "bizflow-financial-obligations.csv";
-    anchor.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(`bizflow-financial-obligations-${new Date().toISOString().slice(0, 10)}.csv`, header, rows);
   }
 
   const tabs: ReportTab[] = [
@@ -238,6 +280,52 @@ export default function FinancialReportsPage() {
             Financial obligation summaries from BizFlow PostgreSQL.
           </p>
         </header>
+
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#252b26] bg-[#111512] p-3">
+          {(
+            [
+              ["all", "All time"],
+              ["today", "Today"],
+              ["week", "This week"],
+              ["month", "This month"],
+              ["quarter", "This quarter"],
+              ["year", "This year"],
+              ["custom", "Custom"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setDatePreset(key)}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                datePreset === key
+                  ? "border-[#347c50] bg-[#173322] text-[#b8e7c7]"
+                  : "border-[#2a322c] bg-[#0e120f] text-[#9ca59d] hover:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          {datePreset === "custom" && (
+            <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+              <input
+                type="date"
+                aria-label="Start date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                className="rounded-lg border border-[#2a322c] bg-[#0e120f] px-2.5 py-1.5 text-xs text-[#f0f2ee]"
+              />
+              <span className="text-xs text-[#858d85]">to</span>
+              <input
+                type="date"
+                aria-label="End date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                className="rounded-lg border border-[#2a322c] bg-[#0e120f] px-2.5 py-1.5 text-xs text-[#f0f2ee]"
+              />
+            </div>
+          )}
+        </div>
 
         <div className="flex flex-wrap gap-2">
           {tabs.map((item) => (
@@ -342,7 +430,7 @@ export default function FinancialReportsPage() {
 
             {tab === "Receivables & Payables" && (
               <section className={cardClass}>
-                <h2 className="text-lg font-semibold">Party obligations</h2>
+                <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-semibold">Party obligations</h2><button type="button" onClick={exportCsv} className="rounded-lg border border-[#347c50] px-3 py-2 text-xs text-[#b8e7c7]">Export CSV</button></div>
                 <p className={`mt-1 ${muted}`}>
                   Outstanding balances from the finance obligations API.
                 </p>
@@ -502,28 +590,6 @@ export default function FinancialReportsPage() {
                 </p>
               </section>
             )}
-
-            <section className="rounded-xl border border-[#55472a] bg-[#19160f] p-4">
-              <p className="text-sm font-medium text-[#e8d7a9]">
-                Reporting limitations
-              </p>
-              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-[#c9bea0]">
-                <li>
-                  Figures are based on the finance obligations endpoint.
-                </li>
-                <li>
-                  Outstanding balances are not the same as cash or bank balances.
-                </li>
-                <li>
-                  This report does not calculate net profit, GST, or a statutory
-                  balance sheet.
-                </li>
-                <li>
-                  Module-specific reports should only be added when their
-                  underlying backend data is available.
-                </li>
-              </ul>
-            </section>
           </>
         )}
       </main>

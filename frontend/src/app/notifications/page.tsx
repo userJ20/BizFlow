@@ -1,10 +1,11 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import AppLayout from "@/components/AppLayout";
 import LinkedDueDates from "@/components/LinkedDueDates";
+import { listQueuedTransactions, resolveConflict, syncPendingTransactions, type QueuedTransaction } from "@/lib/offlineQueue";
 
 const primaryModules = [
   { name: "Trading", href: "/trading", icon: "◇" },
@@ -30,10 +31,13 @@ const moreModules = [
 
 export default function NotificationsPage() {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [queue, setQueue] = useState<QueuedTransaction[]>([]);
+  const refreshQueue = () => listQueuedTransactions().then(setQueue).catch(() => {});
+  useEffect(() => { refreshQueue(); }, []);
 
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1500px] space-y-6 p-4 sm:p-7">
+      <main className="page-shell">
         {/* Mobile Home Page */}
         <section className="space-y-6 md:hidden">
           <header className="flex items-center justify-between">
@@ -73,6 +77,7 @@ export default function NotificationsPage() {
           <section className="space-y-3">
             <LinkedDueDates compact limit={3} />
           </section>
+          {queue.filter((item) => item.status !== "SYNCED").length > 0 && <section className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm"><div className="flex items-center justify-between"><span>{queue.filter((item) => item.status !== "SYNCED").length} offline transaction(s) need sync</span><button type="button" className="rounded border border-amber-400/40 px-2 py-1 text-xs" onClick={() => syncPendingTransactions().then(refreshQueue)}>Retry</button></div><div className="mt-2 space-y-2 text-xs text-amber-200">{queue.filter((item) => item.status !== "SYNCED").map((item) => <div key={item.id} className="rounded border border-amber-400/20 p-2"><div>{item.status} · {item.endpoint}</div>{item.lastError && <div className="mt-1">Reason: {item.lastError}</div>}{item.status === "CONFLICT" && <><pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap text-[10px] text-amber-100">Local payload: {JSON.stringify(item.payload, null, 2)}</pre><div className="mt-2 flex gap-2"><button type="button" className="rounded border border-amber-400/40 px-2 py-1" onClick={() => resolveConflict(item.id, "retry").then(refreshQueue)}>Retry local version</button><button type="button" className="rounded border border-amber-400/40 px-2 py-1" onClick={() => resolveConflict(item.id, "keep").then(refreshQueue)}>Keep for review</button></div></>}</div>)}</div></section>}
 
           {/* Primary Modules */}
           <section className="space-y-3">
@@ -106,18 +111,12 @@ export default function NotificationsPage() {
             <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">
               Notifications
             </h1>
-            <p className="mt-2 text-sm text-[#879188]">
+            <p className="mt-1 text-sm text-[#879188]">
               Due dates are read directly from their original business records.
             </p>
           </header>
 
           <LinkedDueDates />
-
-          <p className="text-xs text-[#687169]">
-            These are in-app reminders for the current Phase 2 browser prototype.
-            Background push notifications and cross-device delivery require the
-            later PWA, backend and infrastructure phases.
-          </p>
         </section>
       </main>
     </AppLayout>

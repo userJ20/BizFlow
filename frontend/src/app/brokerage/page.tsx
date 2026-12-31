@@ -5,6 +5,7 @@ import AppLayout from "@/components/AppLayout";
 import PartySelect from "@/components/PartySelect";
 import PaymentTermsField from "@/components/PaymentTermsField";
 import { api, ApiError } from "@/lib/api";
+import { downloadObjectsCsv } from "@/lib/csv";
 
 type BrokerageDeal = {
   id: string;
@@ -28,6 +29,17 @@ type BrokerageDeal = {
   collaborator_name: string | null;
   collaborator_share: string | null;
   primary_broker_share: string;
+  status: "under_negotiation" | "confirmed" | "cancelled";
+  negotiation_notes: string | null;
+  buyer_customer_id: string | null;
+  seller_supplier_id: string | null;
+  payment_terms_days: number | null;
+  discount_type: "percent" | "fixed";
+  discount_value: string;
+  collaborator_contact: string | null;
+  collaborator_split_type: "percent" | "fixed" | null;
+  collaborator_split_value: string | null;
+  collaboration_notes: string | null;
 };
 
 const cardClass = "rounded-xl border border-[#252b26] bg-[#111512] p-4 sm:p-5";
@@ -77,15 +89,32 @@ export default function BrokeragePage() {
 
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [dealStatus, setDealStatus] = useState<BrokerageDeal["status"]>("confirmed");
+  const [negotiationNotes, setNegotiationNotes] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | BrokerageDeal["status"]>("all");
 
   const loadDeals = useCallback(async () => {
     try {
-      const rows = await api.get<BrokerageDeal[]>("/api/brokerage");
+      const suffix = statusFilter === "all" ? "" : `?status=${statusFilter}`;
+      const rows = await api.get<BrokerageDeal[]>(`/api/brokerage${suffix}`);
       setDeals(rows);
     } catch (err) {
       setMessage(err instanceof ApiError ? err.message : "Failed to load brokerage deals.");
     }
-  }, []);
+  }, [statusFilter]);
+
+  function loadDeal(d: BrokerageDeal) {
+    setEditingId(d.id); setBuyerId(d.buyer_customer_id); setBuyerName(d.buyer_name);
+    setSellerId(d.seller_supplier_id); setSellerName(d.seller_name); setCurrency(d.currency);
+    setExchangeRate(d.exchange_rate || ""); setTotalCarats(d.total_carats); setRatePerCarat(d.rate_per_carat);
+    setDiscountType(d.discount_type); setDiscountValue(d.discount_value); setBrokeragePercent(d.brokerage_percent);
+    setBrokeragePayer(d.brokerage_payer); setIsCollaboration(d.is_collaboration); setCollaboratorName(d.collaborator_name || "");
+    setCollaboratorContact(d.collaborator_contact || ""); setCollabSplitType(d.collaborator_split_type || "percent");
+    setCollabSplitValue(d.collaborator_split_value || "50"); setCollaborationNotes(d.collaboration_notes || "");
+    setDealDate(d.deal_date); setTermsDays(String(d.payment_terms_days || 0)); setNegotiationNotes(d.negotiation_notes || ""); setDealStatus(d.status);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   useEffect(() => {
     const today = new Date();
@@ -157,7 +186,7 @@ export default function BrokeragePage() {
 
     setSaving(true);
     try {
-      await api.post("/api/brokerage", {
+      const payload = {
         deal_date: dealDate || undefined,
         payment_terms_days: termsMode === "days" ? Number(termsDays) || 0 : null,
         due_date: termsMode === "specific" && specificDueDate ? specificDueDate : null,
@@ -179,8 +208,13 @@ export default function BrokeragePage() {
         collaborator_split_type: isCollaboration ? collabSplitType : null,
         collaborator_split_value: isCollaboration ? collabSplitValue || "0" : null,
         collaboration_notes: isCollaboration ? collaborationNotes.trim() || null : null,
-      });
-      setMessage("Brokerage deal saved and synced to Payments.");
+        status: dealStatus,
+        negotiation_notes: negotiationNotes.trim() || null,
+      };
+      if (editingId) await api.put(`/api/brokerage/${editingId}`, payload);
+      else await api.post("/api/brokerage", payload);
+      setMessage(dealStatus === "under_negotiation" ? "Negotiation saved." : dealStatus === "cancelled" ? "Negotiation cancelled." : "Brokerage deal saved and synced to Payments.");
+      setEditingId(null);
       await loadDeals();
     } catch (err) {
       setMessage(err instanceof ApiError ? err.message : "Failed to save brokerage deal.");
@@ -189,11 +223,13 @@ export default function BrokeragePage() {
     }
   }
 
+  const exportBrokerage = () => downloadObjectsCsv(`bizflow-brokerage-${new Date().toISOString().slice(0, 10)}.csv`, deals.filter((deal) => statusFilter === "all" || deal.status === statusFilter) as unknown as Record<string, unknown>[]);
+
   return (
     <AppLayout>
-      <div className="space-y-6">
+      <div className="page-shell">
         <div>
-          <h1 className="text-xl font-semibold text-white">Brokerage</h1>
+          <div className="flex items-center justify-between gap-3"><h1 className="text-xl font-semibold text-white">Brokerage</h1><button type="button" onClick={exportBrokerage} className="rounded-lg border border-[#347c50] px-3 py-2 text-xs text-[#b8e7c7]">Export CSV</button></div>
           <p className="text-sm text-neutral-400">
             Stone valuation, discounts, INR/USD conversion, collaboration splits, and Finance sync.
           </p>
@@ -207,6 +243,12 @@ export default function BrokeragePage() {
 
         <form onSubmit={handleSubmit} className={`${cardClass} space-y-5`}>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="block text-xs font-medium text-neutral-300">Deal Status</label>
+              <select className={inputClass} value={dealStatus} onChange={(e) => setDealStatus(e.target.value as BrokerageDeal["status"])}>
+                <option value="under_negotiation">Under Negotiation</option><option value="confirmed">Confirmed</option><option value="cancelled">Cancelled</option>
+              </select>
+            </div>
             <PartySelect
               kind="customer"
               label="Buyer (Customer)"
@@ -368,6 +410,8 @@ export default function BrokeragePage() {
           </div>
 
           <div className="rounded-lg border border-[#252b26] bg-[#0d100e] p-4 space-y-3">
+            <div><label className="block text-xs font-medium text-neutral-300">Negotiation Notes</label>
+              <textarea className={inputClass} value={negotiationNotes} onChange={(e) => setNegotiationNotes(e.target.value)} rows={2} /></div>
             <label className="flex items-center gap-2 text-sm font-medium text-white cursor-pointer">
               <input
                 type="checkbox"
@@ -488,12 +532,15 @@ export default function BrokeragePage() {
           </div>
 
           <button type="submit" disabled={saving} className={buttonClass}>
-            {saving ? "Saving..." : "Save Brokerage Deal"}
+            {saving ? "Saving..." : editingId ? "Update Brokerage Deal" : dealStatus === "under_negotiation" ? "Save Under Negotiation" : dealStatus === "cancelled" ? "Cancel Negotiation" : "Save Brokerage Deal"}
           </button>
         </form>
 
         <div className={cardClass}>
-          <h2 className="mb-3 text-sm font-semibold text-white">Recent Brokerage Deals</h2>
+          <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold text-white">Recent Brokerage Deals</h2>
+            <select className="rounded border border-[#303831] bg-[#0d100e] px-2 py-1 text-xs text-white" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}>
+              <option value="all">All statuses</option><option value="under_negotiation">Under Negotiation</option><option value="confirmed">Confirmed</option><option value="cancelled">Cancelled</option>
+            </select></div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-neutral-300">
               <thead className="border-b border-[#252b26] text-neutral-400">
@@ -504,6 +551,7 @@ export default function BrokeragePage() {
                   <th className="py-2 pr-3">Brokerage</th>
                   <th className="py-2 pr-3">Payer</th>
                   <th className="py-2">Collaboration</th>
+                  <th className="py-2">Status</th><th className="py-2">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1e241f]">
@@ -530,11 +578,13 @@ export default function BrokeragePage() {
                         ? `${d.collaborator_name} (${fmtMoney(d.collaborator_share || 0, d.currency)})`
                         : "—"}
                     </td>
+                    <td className="py-2.5 capitalize">{d.status.replaceAll("_", " ")}</td>
+                    <td className="py-2.5"><button type="button" className="text-[#66d496]" onClick={() => loadDeal(d)}>Edit</button></td>
                   </tr>
                 ))}
                 {deals.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-4 text-center text-neutral-500">
+                    <td colSpan={8} className="py-4 text-center text-neutral-500">
                       No brokerage deals recorded yet.
                     </td>
                   </tr>

@@ -1,4 +1,4 @@
-﻿**/node_modules/
+**/node_modules/
 **/.next/
 **/out/
 **/build/
@@ -28,3 +28,8 @@ yarn-debug.log*
 
 # Local BizFlow backups
 backend/storage/backups/
+
+# Test artifacts
+frontend/playwright-report/
+frontend/test-results/
+frontend/.auth/

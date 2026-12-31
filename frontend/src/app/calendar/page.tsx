@@ -66,7 +66,7 @@ export default function CalendarPage() {
 
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1500px] space-y-6 p-7">
+      <main className="page-shell">
         <header>
           <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">MANAGEMENT / CALENDAR</p>
           <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">Calendar &amp; Reminders</h1>

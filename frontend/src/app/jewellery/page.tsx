@@ -5,6 +5,7 @@ import AppLayout from "@/components/AppLayout";
 import PartySelect from "@/components/PartySelect";
 import GoldQualitySelect from "@/components/GoldQualitySelect";
 import { api, ApiError } from "@/lib/api";
+import { downloadObjectsCsv } from "@/lib/csv";
 
 type PurchaseType = "Diamond" | "Gold" | "Labour";
 type CostingMode = "manual" | "automatic";
@@ -439,9 +440,14 @@ export default function JewelleryPage() {
     (product) => product.id === saleProductId,
   );
 
+  const exportJewellery = () => {
+    const records = tab === "purchases" ? purchases : tab === "sales" ? sales : products;
+    downloadObjectsCsv(`bizflow-jewellery-${tab}-${new Date().toISOString().slice(0, 10)}.csv`, records as unknown as Record<string, unknown>[]);
+  };
+
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1600px] space-y-5 p-4 sm:space-y-6 sm:p-7">
+      <main className="page-shell">
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">
@@ -454,9 +460,9 @@ export default function JewelleryPage() {
               Track material purchases, production costing and finished-product sales.
             </p>
           </div>
-          <span className="text-xs text-[#879188]">
+          <div className="flex items-center gap-3"><button type="button" onClick={exportJewellery} className="rounded-lg border border-[#347c50] px-3 py-2 text-xs text-[#b8e7c7]">Export CSV</button><span className="text-xs text-[#879188]">
             {loading ? "Loading records..." : `${purchases.length} purchases · ${products.length} products · ${sales.length} sales`}
-          </span>
+          </span></div>
         </header>
 
         {message && (

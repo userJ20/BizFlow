@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import AppLayout from "@/components/AppLayout";
 import { api, ApiError } from "@/lib/api";
+import { downloadCsv } from "@/lib/csv";
 
 type Obligation = {
   id: string;
@@ -36,6 +37,9 @@ type PaymentHistory = {
   amount: string | number;
   method: string;
   reference: string;
+  currency?: "INR" | "USD";
+  exchange_rate?: string | number | null;
+  foreign_amount?: string | number | null;
 };
 
 type Filter = "all" | "receivable" | "payable";
@@ -76,6 +80,9 @@ export default function PaymentsPage() {
   const [reference, setReference] = useState("");
   const [paidOn, setPaidOn] = useState("");
   const [newDueDate, setNewDueDate] = useState("");
+  const [paymentCurrency, setPaymentCurrency] = useState<"INR" | "USD">("INR");
+  const [paymentRate, setPaymentRate] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
 
   useEffect(() => {
     setPaidOn(today());
@@ -148,7 +155,12 @@ export default function PaymentsPage() {
       return;
     }
 
-    if (value > Number(selected.outstanding)) {
+    if (paymentCurrency === "USD" && (!paymentRate || Number(paymentRate) <= 0)) {
+      setMessage("Enter the exchange rate for this USD payment.");
+      return;
+    }
+    const inrValue = paymentCurrency === "USD" ? value * Number(paymentRate) : value;
+    if (inrValue > Number(selected.outstanding)) {
       setMessage("Payment cannot exceed the outstanding amount.");
       return;
     }
@@ -167,6 +179,8 @@ export default function PaymentsPage() {
           method,
           reference: reference.trim(),
           notes: "",
+          currency: paymentCurrency,
+          exchange_rate: paymentCurrency === "USD" ? paymentRate : null,
           ...(newDueDate ? { new_due_date: newDueDate } : {}),
         }
       );
@@ -174,6 +188,7 @@ export default function PaymentsPage() {
       setSelectedObId("");
       setPaymentAmount("");
       setReference("");
+      setPaymentRate("");
       setNewDueDate("");
       setMessage("Payment recorded successfully.");
       await loadAll();
@@ -241,9 +256,19 @@ export default function PaymentsPage() {
     }
   }
 
+  function exportHistory() {
+    const rows = payments.filter((p) => `${p.party_name} ${p.reference} ${p.method}`.toLowerCase().includes(historySearch.toLowerCase()));
+    downloadCsv(`bizflow-payment-history-${new Date().toISOString().slice(0, 10)}.csv`, ["Payment ID", "Date", "Party", "Direction", "Method", "Amount INR", "Currency", "Foreign Amount", "Exchange Rate", "Reference"], rows.map((p) => [p.id, p.paid_on, p.party_name, p.direction, p.method, p.amount, p.currency || "INR", p.foreign_amount || "", p.exchange_rate || "", p.reference]));
+  }
+
+  function exportPayments() {
+    const rows = obligations.filter((o) => filter === "all" || o.direction === filter);
+    downloadCsv(`bizflow-payments-${new Date().toISOString().slice(0, 10)}.csv`, ["Obligation ID", "Party", "Direction", "Source", "Currency", "Amount", "Paid", "Outstanding", "Status", "Due Date"], rows.map((o) => [o.id, o.party_name, o.direction, o.source, o.currency || "INR", o.amount, o.paid, o.outstanding, o.status, o.due_date]));
+  }
+
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1500px] space-y-6 p-4 text-[#eef2ee] md:p-7">
+      <main className="page-shell text-[#eef2ee]">
         <header>
           <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">
             FINANCIALS / PAYMENTS
@@ -307,6 +332,7 @@ export default function PaymentsPage() {
                     </button>
                   ))}
                 </div>
+                <div className="flex justify-end"><button type="button" className={buttonClass} onClick={exportPayments}>Export Payments CSV</button></div>
 
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                   <section className={cardClass}>
@@ -406,6 +432,13 @@ export default function PaymentsPage() {
                         placeholder="Payment amount"
                         required
                       />
+                      <select className={inputClass} value={paymentCurrency} onChange={(event) => setPaymentCurrency(event.target.value as "INR" | "USD")}>
+                        <option value="INR">Payment currency: INR</option>
+                        <option value="USD">Payment currency: USD</option>
+                      </select>
+                      {paymentCurrency === "USD" && (
+                        <input className={inputClass} type="number" min="0.0001" step="0.0001" value={paymentRate} onChange={(event) => setPaymentRate(event.target.value)} placeholder="USD → INR exchange rate" required />
+                      )}
 
                       <input
                         className={inputClass}
@@ -682,7 +715,7 @@ export default function PaymentsPage() {
 
             {tab === "History" && (
               <section className={cardClass}>
-                <h2 className="text-lg font-semibold">Payment History</h2>
+                <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">Payment History</h2><div className="flex gap-2"><input className={inputClass} value={historySearch} onChange={(e) => setHistorySearch(e.target.value)} placeholder="Search party/reference" /><button type="button" className={buttonClass} onClick={exportHistory}>Export CSV</button></div></div>
 
                 <div className="mt-4 space-y-2">
                   {payments.length === 0 ? (
@@ -690,7 +723,7 @@ export default function PaymentsPage() {
                       No payments recorded yet.
                     </p>
                   ) : (
-                    payments.map((payment) => (
+                    payments.filter((payment) => `${payment.party_name} ${payment.reference} ${payment.method}`.toLowerCase().includes(historySearch.toLowerCase())).map((payment) => (
                       <div
                         key={payment.id}
                         className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#252b26] bg-[#0d100e] p-3 text-sm"

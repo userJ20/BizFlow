@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import AppLayout from "@/components/AppLayout";
 import DirectTradingStoneEntry from "@/components/DirectTradingStoneEntry";
 import { api, ApiError } from "@/lib/api";
+import { downloadObjectsCsv } from "@/lib/csv";
 import {
   getTradingBatches,
   createTradingBatch,
@@ -303,7 +304,6 @@ export default function TradingPage() {
           return [...localOnly, ...mapped];
         });
         setBackendConnected(true);
-        setMessage(`Trading backend connected. ${remoteBatches.length} stock batch(es) and ${remoteDirectDeals.length} direct deal(s) loaded.`);
       } catch (error) {
         if (!cancelled) {
           setBackendConnected(false);
@@ -672,9 +672,11 @@ export default function TradingPage() {
   const buttonClass =
     "rounded-lg bg-[#26774b] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#318c5b] disabled:cursor-not-allowed disabled:opacity-50";
 
+  const exportTrading = () => downloadObjectsCsv(`bizflow-trading-${new Date().toISOString().slice(0, 10)}.csv`, [...batches, ...directDeals] as unknown as Record<string, unknown>[]);
+
   return (
     <AppLayout>
-      <div className="mx-auto max-w-[1600px] p-7">
+      <div className="page-shell">
         {!storageReady && (
           <p className="mb-4 text-xs text-[#8e988f]">Loading saved trading data...</p>
         )}
@@ -691,9 +693,7 @@ export default function TradingPage() {
             </p>
           </div>
 
-          <span className="rounded-lg border border-[#303831] px-3 py-2 text-xs text-[#8e988f]">
-            {backendConnected ? "Backend connected" : "Backend offline"}
-          </span>
+          <div className="flex items-center gap-2"><button type="button" onClick={exportTrading} className="rounded-lg border border-[#347c50] px-3 py-2 text-xs text-[#b8e7c7]">Export CSV</button>{!backendConnected && <span className="rounded-lg border border-[#725c2b] px-3 py-2 text-xs text-[#d9c58d]">Backend offline</span>}</div>
         </div>
 
         {!backendConnected && storageReady && (

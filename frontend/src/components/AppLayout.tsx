@@ -9,6 +9,7 @@ import { getCurrentOwner, logoutOwner } from "@/app/auth/session";
 import type { Owner } from "@/app/auth/types";
 import {
   listQueuedTransactions,
+  setActiveQueueOwnerId,
   syncPendingTransactions,
 } from "@/lib/offlineQueue";
 
@@ -88,6 +89,7 @@ export default function AppLayout({
   const [loading, setLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
+  const [queueSummary, setQueueSummary] = useState({ failed: 0, conflicts: 0 });
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   useEffect(() => {
@@ -97,11 +99,10 @@ export default function AppLayout({
 
     const refreshQueue = () => {
       listQueuedTransactions()
-        .then((items) =>
-          setPendingCount(
-            items.filter((item) => item.status !== "SYNCED").length,
-          ),
-        )
+        .then((items) => {
+          setPendingCount(items.filter((item) => item.status !== "SYNCED").length);
+          setQueueSummary({ failed: items.filter((item) => item.status === "FAILED").length, conflicts: items.filter((item) => item.status === "CONFLICT").length });
+        })
         .catch(() => {});
     };
 
@@ -111,11 +112,16 @@ export default function AppLayout({
         .catch(() => {});
     };
 
+    const retryTimer = window.setInterval(() => {
+      if (navigator.onLine) handleOnline();
+    }, 30_000);
+
     refreshQueue();
     window.addEventListener("online", handleOnline);
 
     return () => {
       window.removeEventListener("online", handleOnline);
+      window.clearInterval(retryTimer);
     };
   }, []);
 
@@ -124,6 +130,7 @@ export default function AppLayout({
 
     async function checkSession() {
       const currentOwner = await getCurrentOwner();
+      setActiveQueueOwnerId(currentOwner?.id ?? null);
 
       if (!active) return;
 
@@ -313,7 +320,7 @@ export default function AppLayout({
           <div className="flex items-center gap-2 sm:gap-3">
             {pendingCount > 0 && (
               <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
-                {pendingCount} pending sync
+                {pendingCount} pending sync{queueSummary.failed + queueSummary.conflicts > 0 ? ` · ${queueSummary.failed + queueSummary.conflicts} need attention` : ""}
               </span>
             )}
 

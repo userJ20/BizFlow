@@ -168,6 +168,9 @@ class Payment(Base):
     )
 
     amount: Mapped[Decimal] = mapped_column(Money)
+    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    foreign_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     paid_on: Mapped[date]
     method: Mapped[str] = mapped_column(String(30))
     reference: Mapped[str] = mapped_column(String(100), default="")

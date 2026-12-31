@@ -5,7 +5,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.platform.compat import get_compatible_db
+from app.platform.dependencies import get_storage_tenant_id
+
+# Compatibility name retained for the existing route signatures.
+get_db = get_compatible_db
 from app.models.owner import Owner
 from app.modules.auth.dependencies import get_current_owner
 from app.modules.settings.audit import append_audit_event
@@ -32,6 +36,7 @@ def create_backup_endpoint(
     payload: BackupCreateRequest,
     owner: Owner = Depends(get_current_owner),
     db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_storage_tenant_id),
 ):
     owner_settings = db.scalar(
         select(OwnerSettings).where(
@@ -92,7 +97,7 @@ def create_backup_endpoint(
     db.commit()
 
     try:
-        result = create_backup(payload.password)
+        result = create_backup(payload.password, tenant_id=tenant_id)
 
         record = BackupRecord(
             owner_id=owner.id,

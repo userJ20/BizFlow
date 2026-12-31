@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import AppLayout from "@/components/AppLayout";
+import { downloadCsv } from "@/lib/csv";
 import {
   createFinanceAccount,
   getFinanceAccounts,
@@ -582,22 +583,14 @@ export default function BankBookPage() {
   }
 
   function exportCsv() {
-    const rows = [
-      ["Account", "Date", "Source", "Type", "Description", "Party", "Reference", "Amount", "Bank impact", "Running balance", "Profit and loss treatment", "Notes"],
-      ...filtered.map((record) => [
+    const headers = ["Account", "Date", "Source", "Type", "Description", "Party", "Reference", "Amount", "Bank impact", "Running balance", "Profit and loss treatment", "Notes"];
+    const rows = filtered.map((record) => [
         record.account, record.date, record.source, record.kind, record.description, record.party, record.reference,
         String(record.amount), String(impact(record)), String(runningBalances.get(record.id) ?? ""),
         isNeutralTransfer(record) ? "Balance-sheet transfer only" : record.kind === "Bank Charges" ? "Expense" : record.kind === "Bank Interest" ? "Income" : "Review classification",
         record.notes,
-      ]),
-    ];
-    const csv = rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",")).join("\r\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `bizflow-bank-book-${today()}.csv`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+      ]);
+    downloadCsv(`bizflow-bank-book-${today()}.csv`, headers, rows);
   }
 
   return (
@@ -651,8 +644,6 @@ export default function BankBookPage() {
             {filtered.length === 0 && <tr><td colSpan={9} className="py-10 text-center text-sm text-[#788279]">No bank transactions match these filters.</td></tr>}
           </tbody></table></div>
         </section>
-
-        <div className="rounded-xl border border-[#303831] bg-[#101411] p-4 text-xs leading-5 text-[#879188]"><p className="font-semibold text-[#c5cfc6]">Bank Book data rules</p><p className="mt-1">Automatic entries include only recorded bank/UPI/cheque payments with actual amounts from Customer and Supplier ledgers, and recorded bank-method movements from Other Profits. Brokerage receipts do not currently store a payment method, so they are not assigned to a bank account automatically.</p><p className="mt-1">Investment principal and principal returned are bank movements, not profit or loss. Cash deposits, withdrawals and bank transfers affect account balances only; they must not be treated as income or expenses. Trading and Jewellery payment capture is still required before they can feed this register.</p><p className="mt-1">Automatic module records are shown under a single default account until account allocation is captured in the originating modules. Assigning individual transactions to the correct bank account is a later integration requirement; do not interpret the default account as a verified account mapping.</p></div>
       </main>
     </AppLayout>
   );

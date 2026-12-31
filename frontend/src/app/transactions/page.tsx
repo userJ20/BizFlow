@@ -417,13 +417,6 @@ export default function TransactionsPage() {
             </table>
           </div>
         </section>
-
-        <div className="rounded-lg border border-[#3a3422] bg-[#17150f] px-4 py-3 text-xs leading-5 text-[#c9b982]">
-          Amounts are displayed only when a source record contains a recognizable amount field.
-          Carat-only records, payment statuses without actual receipt amounts, and unrecorded cash/bank
-          movements are not converted into money. The displayed amount sum mixes different record
-          types and must not be used as total sales, income, cash, or bank balance.
-        </div>
       </main>
     </AppLayout>
   );

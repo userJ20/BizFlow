@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import AppLayout from "@/components/AppLayout";
 import { api, ApiError } from "@/lib/api";
+import { downloadCsv } from "@/lib/csv";
 
 type Account = { id: string; name: string; kind: "cash" | "bank" };
 type BookEntry = {
@@ -81,9 +82,13 @@ export default function CashBookPage() {
     }
   }
 
+  function exportCashBook() {
+    downloadCsv(`bizflow-cash-book-${new Date().toISOString().slice(0, 10)}.csv`, ["Date", "Party", "Source", "Amount INR", "Balance INR", "Reference"], (book?.entries ?? []).map((entry) => [entry.date, entry.party, entry.source, entry.amount, entry.balance, entry.reference]));
+  }
+
   return (
     <AppLayout>
-      <main className="mx-auto max-w-[1500px] space-y-6 p-7">
+      <main className="page-shell">
         <header>
           <p className="text-xs font-semibold tracking-[2px] text-[#64c990]">FINANCIALS / CASH BOOK</p>
           <h1 className="mt-2 text-2xl font-semibold text-[#f0f2ee]">Cash Book</h1>
@@ -134,10 +139,10 @@ export default function CashBookPage() {
                     <h2 className="text-lg font-semibold text-[#f0f2ee]">{book.account}</h2>
                     <p className="text-xs text-[#879188]">Opening: {money(book.opening)}</p>
                   </div>
-                  <div className="text-right">
+                  <div className="flex items-center gap-3"><button type="button" onClick={exportCashBook} className="rounded-lg border border-[#347c50] px-3 py-2 text-xs text-[#b8e7c7]">Export CSV</button><div className="text-right">
                     <p className="text-xs text-[#879188]">Closing Balance</p>
                     <p className="text-xl font-semibold text-[#64c990]">{money(book.closing)}</p>
-                  </div>
+                  </div></div>
                 </div>
                 {book.entries.length === 0 ? (
                   <p className="text-sm text-[#879188]">No cash movements recorded yet.</p>

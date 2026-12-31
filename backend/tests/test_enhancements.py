@@ -197,3 +197,62 @@ def test_stock_batch_certified_usd_persistence_and_retrieval(db_session, owners)
         assert found[0]["stone_items_json"] == items_json
     finally:
         app.dependency_overrides.clear()
+
+
+def test_brokerage_under_negotiation_and_cancel_no_obligation(db_session, owners):
+    owner_a, _ = owners
+    client = make_client(db_session, owner_a)
+    try:
+        # Save Under Negotiation without final carats/rate
+        neg = client.post(
+            "/api/brokerage",
+            json={
+                "status": "under_negotiation",
+                "buyer_name": "Buyer X",
+                "seller_name": "Seller Y",
+                "currency": "INR",
+                "brokerage_percent": "1",
+                "negotiation_notes": "Target ~5000/ct",
+            },
+        )
+        assert neg.status_code == 201, neg.text
+        deal_id = neg.json()["id"]
+        assert neg.json()["status"] == "under_negotiation"
+        assert db_session.query(Obligation).filter(Obligation.owner_id == owner_a.id).count() == 0
+
+        # Complete Negotiation -> Confirmed
+        conf = client.put(
+            f"/api/brokerage/{deal_id}",
+            json={
+                "status": "confirmed",
+                "buyer_name": "Buyer X",
+                "seller_name": "Seller Y",
+                "currency": "INR",
+                "total_carats": "10.000",
+                "rate_per_carat": "5000.00",
+                "brokerage_percent": "1",
+                "negotiation_notes": "Target ~5000/ct",
+            },
+        )
+        assert conf.status_code == 200, conf.text
+        assert conf.json()["status"] == "confirmed"
+        assert conf.json()["negotiation_notes"] == "Target ~5000/ct"
+        assert db_session.query(Obligation).filter(Obligation.owner_id == owner_a.id).count() == 1
+
+        # Cancelled deal creates no obligation
+        canc = client.post(
+            "/api/brokerage",
+            json={
+                "status": "cancelled",
+                "buyer_name": "Buyer Z",
+                "seller_name": "Seller W",
+                "currency": "INR",
+                "total_carats": "5.000",
+                "rate_per_carat": "1000.00",
+                "brokerage_percent": "1",
+            },
+        )
+        assert canc.status_code == 201
+        assert db_session.query(Obligation).filter(Obligation.owner_id == owner_a.id).count() == 1
+    finally:
+        app.dependency_overrides.clear()
