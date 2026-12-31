@@ -12,7 +12,7 @@ from typing import Protocol
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from sqlalchemy import create_engine, select, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
 
 from .models import PlatformOwnerIdentity, PlatformTenant, TenantDatabaseConfig, TenantOwnerAssignment
@@ -130,15 +130,27 @@ class TenantProvisioner:
 class PostgresTenantProvisioningProvider:
     """Real PostgreSQL database-per-tenant provisioning provider."""
 
-    def _admin_url(self) -> str:
+    def _admin_url(self) -> URL:
         from app.core.config import settings
-        pwd = settings.postgres_password.get_secret_value()
-        return f"postgresql+psycopg://{settings.postgres_user}:{pwd}@{settings.postgres_host}:{settings.postgres_port}/postgres"
+        return URL.create(
+            "postgresql+psycopg",
+            username=settings.postgres_user,
+            password=settings.postgres_password.get_secret_value(),
+            host=settings.postgres_host,
+            port=settings.postgres_port,
+            database="postgres",
+        )
 
-    def _tenant_url(self, database_key: str) -> str:
+    def _tenant_url(self, database_key: str) -> URL:
         from app.core.config import settings
-        pwd = settings.postgres_password.get_secret_value()
-        return f"postgresql+psycopg://{settings.postgres_user}:{pwd}@{settings.postgres_host}:{settings.postgres_port}/{database_key}"
+        return URL.create(
+            "postgresql+psycopg",
+            username=settings.postgres_user,
+            password=settings.postgres_password.get_secret_value(),
+            host=settings.postgres_host,
+            port=settings.postgres_port,
+            database=database_key,
+        )
 
     def ensure_database(self, database_key: str) -> None:
         safe_name = database_key.replace('"', "")
@@ -155,10 +167,20 @@ class PostgresTenantProvisioningProvider:
             engine.dispose()
 
     def apply_business_schema(self, database_key: str) -> str:
+        tenant_url = self._tenant_url(database_key)
         cfg = AlembicConfig("alembic.ini")
-        cfg.set_main_option("sqlalchemy.url", self._tenant_url(database_key).replace("%", "%%"))
+        cfg.set_main_option("sqlalchemy.url", tenant_url.render_as_string(hide_password=False).replace("%", "%%"))
         alembic_command.upgrade(cfg, "head")
-        return "f2a7b9c1d4e6"
+
+        engine = create_engine(tenant_url)
+        try:
+            with engine.connect() as conn:
+                rows = conn.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+                if len(rows) != 1:
+                    raise ProvisioningError(f"Expected 1 alembic_version row, found {len(rows)}")
+                return str(rows[0])
+        finally:
+            engine.dispose()
 
     def create_local_owner(self, database_key: str, *, platform_owner_id: str, email: str) -> None:
         from app.models.owner import Owner
