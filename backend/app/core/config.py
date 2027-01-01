@@ -1,5 +1,6 @@
 
-from pydantic import SecretStr
+from cryptography.fernet import Fernet
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +65,22 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def validate_tenant_credential_encryption(self) -> "Settings":
+        if self.environment == "production" and self.tenancy_mode == "database_per_tenant":
+            key = self.tenant_credential_encryption_key
+            if key is None or not key.get_secret_value().strip():
+                raise ValueError(
+                    "TENANT_CREDENTIAL_ENCRYPTION_KEY must be configured in production database_per_tenant mode"
+                )
+            try:
+                Fernet(key.get_secret_value().encode("utf-8"))
+            except Exception as exc:
+                raise ValueError(
+                    "TENANT_CREDENTIAL_ENCRYPTION_KEY must be a valid Fernet key"
+                ) from exc
+        return self
 
 
 settings = Settings()

@@ -519,6 +519,65 @@ def test_advisory_lock_failure_and_unlock_failure_do_not_mask_errors():
     lock_conn4.invalidate.assert_called_once()
 
 
+def test_settings_production_database_per_tenant_requires_valid_fernet_key():
+    from pydantic import ValidationError
+    from app.core.config import Settings
+
+    base_kwargs = {
+        "_env_file": None,
+        "postgres_db": "bizflow",
+        "postgres_user": "bizflow_app",
+        "postgres_password": "test-password",
+    }
+
+    # Production + database_per_tenant + missing key -> rejected
+    with pytest.raises(ValidationError, match="TENANT_CREDENTIAL_ENCRYPTION_KEY"):
+        Settings(
+            **base_kwargs,
+            environment="production",
+            tenancy_mode="database_per_tenant",
+            tenant_credential_encryption_key=None,
+        )
+
+    # Production + database_per_tenant + invalid key -> rejected without leaking key
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            **base_kwargs,
+            environment="production",
+            tenancy_mode="database_per_tenant",
+            tenant_credential_encryption_key="not-a-fernet-key-secret",
+        )
+    assert "not-a-fernet-key-secret" not in str(exc_info.value)
+
+    # Production + database_per_tenant + valid key -> accepted
+    valid_key = Fernet.generate_key().decode()
+    prod_settings = Settings(
+        **base_kwargs,
+        environment="production",
+        tenancy_mode="database_per_tenant",
+        tenant_credential_encryption_key=valid_key,
+    )
+    assert prod_settings.tenant_credential_encryption_key is not None
+
+    # Development without key -> accepted
+    dev_settings = Settings(
+        **base_kwargs,
+        environment="development",
+        tenancy_mode="database_per_tenant",
+        tenant_credential_encryption_key=None,
+    )
+    assert dev_settings.tenant_credential_encryption_key is None
+
+    # Production single-database mode without key -> accepted
+    single_settings = Settings(
+        **base_kwargs,
+        environment="production",
+        tenancy_mode="single",
+        tenant_credential_encryption_key=None,
+    )
+    assert single_settings.tenant_credential_encryption_key is None
+
+
 def test_postgres_provider_creates_isolated_least_privilege_roles():
     import uuid
     from psycopg import sql
