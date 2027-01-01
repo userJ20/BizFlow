@@ -59,6 +59,7 @@ class TenantDatabaseConfig(PlatformBase):
 
     tenant_id: Mapped[str] = mapped_column(ForeignKey("platform_tenants.id", ondelete="CASCADE"), primary_key=True)
     secret_ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    encrypted_connection_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     database_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     provider: Mapped[str] = mapped_column(String(50), nullable=False, default="environment", server_default="environment")
 

@@ -14,6 +14,7 @@ class TenantContext:
     database_key: str
     secret_ref: str
     provider: str
+    encrypted_connection_url: str | None = None
 
 
 def provision_owner_tenant(
@@ -66,4 +67,11 @@ def resolve_tenant_for_google_sub(db: Session, google_sub: str) -> TenantContext
     database = db.scalar(select(TenantDatabaseConfig).where(TenantDatabaseConfig.tenant_id == tenant.id))
     if database is None or not database.secret_ref or not database.database_key:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Tenant database configuration is unavailable")
-    return TenantContext(tenant_id=tenant.id, owner_id=owner.id, database_key=database.database_key, secret_ref=database.secret_ref, provider=database.provider)
+    return TenantContext(
+        tenant_id=tenant.id,
+        owner_id=owner.id,
+        database_key=database.database_key,
+        secret_ref=database.secret_ref,
+        provider=database.provider,
+        encrypted_connection_url=database.encrypted_connection_url,
+    )

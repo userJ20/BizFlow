@@ -5,6 +5,11 @@ from threading import Barrier
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+
+from app.core.config import settings
+from app.platform.secrets import encrypt_tenant_credential
 
 from app.platform.resolution import TenantContext
 from app.platform.tenant_db import EnvironmentSecretResolver, TenantDatabaseError, TenantEngineManager
@@ -160,3 +165,57 @@ def test_distinct_tenants_with_same_secret_reference_still_have_distinct_engines
     with manager.session(context("r", "shared")) as r_db, manager.session(context("a", "shared")) as a_db:
         assert r_db is not a_db
         assert manager._engines["r"] is not manager._engines["a"]
+
+
+def test_encrypted_tenant_credential_is_used(tmp_path: Path, monkeypatch):
+    key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "tenant_credential_encryption_key", SecretStr(key))
+
+    url = f"sqlite:///{tmp_path / 'encrypted.db'}"
+    encrypted = encrypt_tenant_credential(url)
+
+    class RejectLegacyResolver:
+        def resolve(self, reference):
+            raise AssertionError("Legacy resolver must not be called")
+
+    manager = TenantEngineManager(
+        secret_resolver=RejectLegacyResolver(),
+        engine_factory=lambda database_url, **kwargs: create_engine(database_url),
+    )
+    tenant = TenantContext(
+        tenant_id="encrypted-tenant",
+        owner_id="owner-encrypted",
+        database_key="encrypted-tenant",
+        secret_ref="env:SHOULD_NOT_BE_USED",
+        provider="encrypted",
+        encrypted_connection_url=encrypted,
+    )
+
+    with manager.session(tenant) as db:
+        assert db.execute(text("SELECT 1")).scalar_one() == 1
+
+
+def test_invalid_encrypted_credential_fails_without_legacy_fallback(tmp_path: Path, monkeypatch):
+    key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "tenant_credential_encryption_key", SecretStr(key))
+
+    class RejectLegacyResolver:
+        def resolve(self, reference):
+            raise AssertionError("Legacy fallback must not be called")
+
+    manager = TenantEngineManager(
+        secret_resolver=RejectLegacyResolver(),
+        engine_factory=lambda database_url, **kwargs: create_engine(database_url),
+    )
+    tenant = TenantContext(
+        tenant_id="invalid-encrypted-tenant",
+        owner_id="owner-invalid",
+        database_key="invalid-encrypted-tenant",
+        secret_ref="env:SHOULD_NOT_BE_USED",
+        provider="encrypted",
+        encrypted_connection_url="invalid-encrypted-token",
+    )
+
+    with pytest.raises(TenantDatabaseError, match="Tenant database is unavailable"):
+        with manager.session(tenant):
+            pass

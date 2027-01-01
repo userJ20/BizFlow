@@ -11,7 +11,9 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import settings
 from .resolution import TenantContext
+from .secrets import TenantCredentialError, decrypt_tenant_credential
 
 
 class TenantDatabaseError(RuntimeError):
@@ -68,18 +70,24 @@ class TenantEngineManager:
                 self._active_sessions[context.tenant_id] += 1
                 return self._factories[context.tenant_id]
             try:
-                try:
-                    database_url = self.secret_resolver.resolve(context.secret_ref)
-                except TenantDatabaseError:
-                    if context.database_key.startswith("tenant-"):
-                        from app.core.config import settings
-                        pwd = settings.postgres_password.get_secret_value()
-                        database_url = (
-                            f"postgresql+psycopg://{settings.postgres_user}:{pwd}"
-                            f"@{settings.postgres_host}:{settings.postgres_port}/{context.database_key}"
+                if context.encrypted_connection_url:
+                    try:
+                        database_url = decrypt_tenant_credential(
+                            context.encrypted_connection_url
                         )
-                    else:
-                        raise
+                    except TenantCredentialError as exc:
+                        raise TenantDatabaseError(
+                            "Tenant database credential is unavailable"
+                        ) from exc
+                elif (
+                    settings.environment == "production"
+                    and settings.tenancy_mode == "database_per_tenant"
+                ) or context.provider == "postgres":
+                    raise TenantDatabaseError(
+                        "Tenant database credential is unavailable"
+                    )
+                else:
+                    database_url = self.secret_resolver.resolve(context.secret_ref)
                 engine = self.engine_factory(database_url, pool_pre_ping=True, pool_size=5, max_overflow=10, echo=False)
                 # Opening a connection here turns bad credentials/unreachable DBs
                 # into a controlled error before a request enters business code.

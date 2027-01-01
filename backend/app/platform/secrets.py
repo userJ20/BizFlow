@@ -1,32 +1,50 @@
-"""Server-side secret provider abstractions.
+﻿from cryptography.fernet import Fernet, InvalidToken
+from pydantic import SecretStr
 
-Only references are stored in the platform registry. Providers resolve values at
-runtime and must never return them through an API response or log them.
-"""
-
-from collections.abc import Mapping
-from typing import Protocol
-
-from .tenant_db import TenantDatabaseError
+from app.core.config import settings
 
 
-class SecretProvider(Protocol):
-    def resolve(self, reference: str) -> str:
-        ...
+class TenantCredentialError(RuntimeError):
+    """Safe error for tenant credential encryption and decryption."""
 
 
-class SecretProviderRegistry:
-    def __init__(self, providers: Mapping[str, SecretProvider] | None = None):
-        self._providers = dict(providers or {})
+def _fernet() -> Fernet:
+    key: SecretStr | None = settings.tenant_credential_encryption_key
 
-    def register(self, name: str, provider: SecretProvider) -> None:
-        if not name or ":" in name:
-            raise ValueError("Invalid secret provider name")
-        self._providers[name] = provider
+    if key is None:
+        raise TenantCredentialError(
+            "Tenant credential encryption is not configured"
+        )
 
-    def resolve(self, reference: str) -> str:
-        provider_name, separator, provider_reference = reference.partition(":")
-        provider = self._providers.get(provider_name) if separator else None
-        if provider is None or not provider_reference:
-            raise TenantDatabaseError("Tenant database credential is unavailable")
-        return provider.resolve(provider_reference)
+    try:
+        return Fernet(key.get_secret_value().encode("utf-8"))
+    except Exception as exc:
+        raise TenantCredentialError(
+            "Tenant credential encryption key is invalid"
+        ) from exc
+
+
+def encrypt_tenant_credential(value: str) -> str:
+    if not value:
+        raise TenantCredentialError("Tenant credential cannot be empty")
+
+    try:
+        return _fernet().encrypt(value.encode("utf-8")).decode("utf-8")
+    except TenantCredentialError:
+        raise
+    except Exception as exc:
+        raise TenantCredentialError(
+            "Unable to encrypt tenant credential"
+        ) from exc
+
+
+def decrypt_tenant_credential(token: str) -> str:
+    if not token:
+        raise TenantCredentialError("Encrypted tenant credential is missing")
+
+    try:
+        return _fernet().decrypt(token.encode("utf-8")).decode("utf-8")
+    except (InvalidToken, UnicodeDecodeError) as exc:
+        raise TenantCredentialError(
+            "Unable to decrypt tenant credential"
+        ) from exc

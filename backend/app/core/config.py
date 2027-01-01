@@ -1,4 +1,4 @@
-﻿
+
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     tenancy_mode: str = "single"
     platform_database_url: str | None = None
     platform_admin_emails: str | None = None
+    tenant_credential_encryption_key: SecretStr | None = None
 
     # Email delivery
     email_provider: str = "log"
